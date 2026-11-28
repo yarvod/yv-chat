@@ -43,16 +43,20 @@ scope.addEventListener('message', async (event: MessageEvent<unknown>) => {
       result = await current.validateKeyPackage(request.command)
     } else if (request.type === 'generate-key-packages') {
       result = await current.generateKeyPackages(request.command)
-    } else if (request.type === 'mls-bootstrap') {
-      result = await current.bootstrapConversation(request.command)
+    } else if (request.type === 'mls-stage-initial') {
+      result = await current.stageInitialConversation(request.command)
     } else if (request.type === 'mls-inspect') {
       result = await current.inspectConversation(request.command)
     } else if (request.type === 'mls-join') {
       result = await current.joinConversation(request.command)
     } else if (request.type === 'mls-rejoin') {
       result = await current.rejoinConversation(request.command)
-    } else if (request.type === 'mls-update') {
-      result = await current.updateConversation(request.command)
+    } else if (request.type === 'mls-stage-update') {
+      result = await current.stageConversationUpdate(request.command)
+    } else if (request.type === 'mls-confirm-commit') {
+      result = await current.confirmPendingCommit(request.command)
+    } else if (request.type === 'mls-discard-commit') {
+      result = await current.discardPendingCommit(request.command)
     } else if (request.type === 'mls-apply-commit') {
       result = await current.applyCommit(request.command)
     } else if (request.type === 'mls-protect') {

@@ -27,7 +27,7 @@ pub(super) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_KEY_PACKAGE_BYTES: usize = 1024 * 1024;
 const MAX_STORAGE_ENTRIES: usize = 4096;
 const MAX_STORAGE_KEY_BYTES: usize = 64 * 1024;
-const MAX_STORAGE_VALUE_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_STORAGE_VALUE_BYTES: usize = 4 * 1024 * 1024;
 
 pub(super) fn encode(
     bootstrap: &DeviceBootstrap,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { ApplicationError } from '../app/application/errors'
 import { ReconcileConversationCrypto } from '../app/application/conversation-crypto/reconcile-conversation-crypto'
 import type { ClientIdGenerator } from '../app/application/ports/client-id-generator'
 import type {
@@ -22,6 +23,9 @@ import type {
   BootstrapMlsConversationCommand,
   BootstrapMlsConversationResult,
   ApplyMlsCommitCommand,
+  ConfirmMlsCommitCommand,
+  DiscardMlsCommitCommand,
+  DiscardMlsCommitResult,
   JoinMlsConversationCommand,
   InspectMlsConversationCommand,
   MlsConversationInspectionResult,
@@ -46,6 +50,7 @@ const retryRequestId = '6ae637c7-b4bc-4979-b032-00b8b9cbe155'
 const secondGenerationId = 'e109d71c-8e4f-43fa-aafd-7ef7d16b2475'
 const newDeviceId = '3ce72df7-3921-4c03-8ba8-4f1c0370bca9'
 const fourthGenerationId = 'd7e13aed-0bf8-47cf-bcf4-4ff25b96d7e8'
+const thirdGenerationId = '9f0e4ad1-3c55-4b7e-8b0d-2a6c1f7e5d43'
 
 class MemoryState implements ConversationCryptoStateRepository {
   value: ConversationCryptoLocalState | null = null
@@ -104,7 +109,7 @@ class FakeMls implements MlsConversationGateway {
     revision: 1,
   }))
 
-  readonly bootstrapConversation = vi.fn(async (
+  readonly stageInitialConversation = vi.fn(async (
     _command: BootstrapMlsConversationCommand,
   ): Promise<BootstrapMlsConversationResult> => ({
     commit: new Uint8Array([1]),
@@ -122,7 +127,7 @@ class FakeMls implements MlsConversationGateway {
     _command: JoinMlsConversationCommand,
   ): Promise<MlsConversationStateResult> => ({ epoch: 5, revision: 5 }))
 
-  readonly updateConversation = vi.fn(async (
+  readonly stageConversationUpdate = vi.fn(async (
     _command: UpdateMlsConversationCommand,
   ): Promise<UpdateMlsConversationResult> => ({
     commit: new Uint8Array([9]),
@@ -131,6 +136,14 @@ class FakeMls implements MlsConversationGateway {
     epoch: 3,
     revision: 3,
   }))
+
+  readonly confirmPendingCommit = vi.fn(async (
+    command: ConfirmMlsCommitCommand,
+  ): Promise<MlsConversationStateResult> => ({ epoch: command.epoch, revision: 4 }))
+
+  readonly discardPendingCommit = vi.fn(async (
+    _command: DiscardMlsCommitCommand,
+  ): Promise<DiscardMlsCommitResult> => ({ discarded: true, epoch: null, revision: 4 }))
 
   readonly applyCommit = vi.fn(async (
     _command: ApplyMlsCommitCommand,
@@ -253,12 +266,15 @@ describe('conversation crypto reconciliation', () => {
     await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
       .rejects.toThrow('network lost')
     expect(state.value?.phase).toBe('coordinator-checkpointed')
-    expect(mls.bootstrapConversation).toHaveBeenCalledTimes(1)
+    expect(mls.stageInitialConversation).toHaveBeenCalledTimes(1)
+    expect(mls.confirmPendingCommit).not.toHaveBeenCalled()
     expect(deviceCrypto.validateKeyPackage).toHaveBeenCalledTimes(1)
 
     await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
       .resolves.toMatchObject({ status: 'ready', epoch: 2 })
-    expect(mls.bootstrapConversation).toHaveBeenCalledTimes(1)
+    expect(mls.stageInitialConversation).toHaveBeenCalledTimes(1)
+    expect(mls.confirmPendingCommit).toHaveBeenCalledOnce()
+    expect(mls.confirmPendingCommit).toHaveBeenCalledWith({ conversationId, epoch: 2 })
     expect(server.finalizeAttempts).toBe(2)
     expect(state.value?.phase).toBe('ready')
   })
@@ -376,12 +392,13 @@ describe('conversation crypto reconciliation', () => {
 
     await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
       .resolves.toMatchObject({ status: 'ready', generationNumber: 2, epoch: 3 })
-    expect(mls.updateConversation).toHaveBeenCalledWith({
+    expect(mls.stageConversationUpdate).toHaveBeenCalledWith({
       conversationId,
       desiredDeviceIds: [coordinatorDeviceId, memberDeviceId, newDeviceId],
       keyPackages: [new Uint8Array([12])],
     })
-    expect(mls.bootstrapConversation).not.toHaveBeenCalled()
+    expect(mls.stageInitialConversation).not.toHaveBeenCalled()
+    expect(mls.confirmPendingCommit).toHaveBeenCalledWith({ conversationId, epoch: 3 })
     expect(finalize).toHaveBeenCalledWith(expect.objectContaining({
       welcomes: [{ targetDeviceId: newDeviceId, welcome: new Uint8Array([10]) }],
     }))
@@ -411,8 +428,8 @@ describe('conversation crypto reconciliation', () => {
 
     await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
       .resolves.toMatchObject({ status: 'ready', generationNumber: 3 })
-    expect(mls.updateConversation).toHaveBeenCalledOnce()
-    expect(mls.bootstrapConversation).not.toHaveBeenCalled()
+    expect(mls.stageConversationUpdate).toHaveBeenCalledOnce()
+    expect(mls.stageInitialConversation).not.toHaveBeenCalled()
   })
 
   it('applies a ready membership Commit to an existing device without a Welcome', async () => {
@@ -691,6 +708,404 @@ describe('conversation crypto reconciliation', () => {
     expect(server.acknowledgeWelcome).toHaveBeenCalledWith(conversationId, fourthGenerationId)
   })
 })
+
+describe('staged coordinator Commit', () => {
+  it('stages, finalizes and only then merges, draining after the server accepted it', async () => {
+    const state = new MemoryState()
+    state.value = readyLocalState(coordinatorDeviceId)
+    const finalize = vi.fn(async () => incrementalGeneration('ready'))
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async () => []),
+      begin: vi.fn(async () => incrementalGeneration('pending')),
+      finalize,
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    const beforeEpochAdvance = vi.fn(async () => undefined)
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([requestId]),
+    )
+
+    await expect(useCase.execute(
+      { conversationId, deviceId: coordinatorDeviceId },
+      { beforeEpochAdvance },
+    )).resolves.toMatchObject({ status: 'ready', generationNumber: 2, epoch: 3 })
+
+    const order = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0]!
+    expect(order(mls.discardPendingCommit)).toBeLessThan(order(mls.stageConversationUpdate))
+    expect(order(mls.stageConversationUpdate)).toBeLessThan(order(finalize))
+    expect(order(finalize)).toBeLessThan(order(beforeEpochAdvance))
+    expect(order(beforeEpochAdvance)).toBeLessThan(order(mls.confirmPendingCommit))
+    expect(mls.confirmPendingCommit).toHaveBeenCalledWith({ conversationId, epoch: 3 })
+    expect(state.saveCalls[0]).toMatchObject({
+      phase: 'coordinator-update-checkpointed',
+      generationNumber: 2,
+      baseGenerationId: generationId,
+      baseGenerationNumber: 1,
+      baseEpoch: 2,
+    })
+    expect(state.value).toMatchObject({ phase: 'ready', generationNumber: 2, epoch: 3 })
+    expect(state.value).not.toHaveProperty('baseGenerationId')
+  })
+
+  it('discards a superseded staged Commit and applies the accepted competitor Commit', async () => {
+    const state = new MemoryState()
+    state.value = readyLocalState(coordinatorDeviceId)
+    const competitor = competitorGeneration()
+    let superseded = false
+    const begin = vi.fn(async () => (
+      superseded ? competitor : incrementalGeneration('pending')
+    ))
+    const finalize = vi.fn(async (): Promise<ConversationCryptoGeneration> => {
+      superseded = true
+      throw new ApplicationError(404, 'http', 'request failed: 404')
+    })
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async (_conversation, after) => (
+        superseded ? [competitor].filter(item => item.generationNumber > after) : []
+      )),
+      begin,
+      finalize,
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    mls.discardPendingCommit
+      .mockResolvedValueOnce({ discarded: true, epoch: 2, revision: 3 })
+      .mockResolvedValueOnce({ discarded: true, epoch: 2, revision: 5 })
+    const beforeEpochAdvance = vi.fn(async () => undefined)
+    const onLocalStateReset = vi.fn()
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([requestId]),
+    )
+
+    await expect(useCase.execute(
+      { conversationId, deviceId: coordinatorDeviceId },
+      { beforeEpochAdvance, onLocalStateReset },
+    )).resolves.toMatchObject({
+      status: 'ready',
+      generationId: thirdGenerationId,
+      generationNumber: 3,
+      epoch: 3,
+    })
+    expect(begin).toHaveBeenNthCalledWith(2, conversationId, requestId)
+    expect(mls.stageConversationUpdate).toHaveBeenCalledOnce()
+    expect(mls.discardPendingCommit).toHaveBeenCalledTimes(2)
+    expect(mls.confirmPendingCommit).not.toHaveBeenCalled()
+    expect(onLocalStateReset).toHaveBeenCalledWith(conversationId)
+    expect(mls.applyCommit).toHaveBeenCalledWith({
+      conversationId,
+      commit: new Uint8Array([77]),
+      desiredDeviceIds: [coordinatorDeviceId, memberDeviceId, newDeviceId],
+    })
+    // Nothing is drained for the rejected Commit; only before the real advance.
+    expect(beforeEpochAdvance).toHaveBeenCalledOnce()
+    expect(state.saveCalls.map(item => `${item.phase}:${item.generationNumber}`)).toEqual([
+      'coordinator-update-checkpointed:2',
+      'ready:1',
+      'commit-applied:3',
+      'ready:3',
+    ])
+  })
+
+  it('keeps the checkpoint for a later retry when finalize fails on the network', async () => {
+    const state = new MemoryState()
+    state.value = readyLocalState(coordinatorDeviceId)
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async () => []),
+      begin: vi.fn(async () => incrementalGeneration('pending')),
+      finalize: vi.fn(async (): Promise<ConversationCryptoGeneration> => {
+        throw new ApplicationError(null, 'network', 'network unavailable')
+      }),
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([requestId]),
+    )
+
+    await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
+      .rejects.toMatchObject({ kind: 'network' })
+    expect(server.begin).toHaveBeenCalledOnce()
+    expect(mls.confirmPendingCommit).not.toHaveBeenCalled()
+    expect(mls.discardPendingCommit).toHaveBeenCalledOnce()
+    expect(state.value).toMatchObject({ phase: 'coordinator-update-checkpointed', baseEpoch: 2 })
+  })
+
+  it('resumes a crash before finalize by finalizing the checkpointed bytes', async () => {
+    const state = new MemoryState()
+    state.value = stagedCheckpoint()
+    const finalize = vi.fn(async () => incrementalGeneration('ready'))
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async () => []),
+      begin: vi.fn(async () => incrementalGeneration('pending')),
+      finalize,
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    const beforeEpochAdvance = vi.fn(async () => undefined)
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([]),
+    )
+
+    await expect(useCase.execute(
+      { conversationId, deviceId: coordinatorDeviceId },
+      { beforeEpochAdvance },
+    )).resolves.toMatchObject({ status: 'ready', generationNumber: 2, epoch: 3 })
+    expect(server.begin).toHaveBeenCalledWith(conversationId, requestId)
+    expect(finalize).toHaveBeenCalledWith(expect.objectContaining({
+      generationId: secondGenerationId,
+      epoch: 3,
+      commit: new Uint8Array([9]),
+      welcomes: [{ targetDeviceId: newDeviceId, welcome: new Uint8Array([10]) }],
+    }))
+    expect(mls.stageConversationUpdate).not.toHaveBeenCalled()
+    expect(mls.discardPendingCommit).not.toHaveBeenCalled()
+    expect(mls.confirmPendingCommit).toHaveBeenCalledWith({ conversationId, epoch: 3 })
+    expect(beforeEpochAdvance).toHaveBeenCalledOnce()
+    expect(state.value).toMatchObject({ phase: 'ready', generationNumber: 2, epoch: 3 })
+  })
+
+  it('confirms a checkpoint whose generation the server already finalized', async () => {
+    const state = new MemoryState()
+    state.value = stagedCheckpoint()
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async () => []),
+      begin: vi.fn(async () => incrementalGeneration('ready')),
+      finalize: vi.fn(),
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([]),
+    )
+
+    await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
+      .resolves.toMatchObject({ status: 'ready', generationNumber: 2, epoch: 3 })
+    expect(server.finalize).not.toHaveBeenCalled()
+    expect(mls.confirmPendingCommit).toHaveBeenCalledOnce()
+    expect(mls.discardPendingCommit).not.toHaveBeenCalled()
+    expect(state.value).toMatchObject({ phase: 'ready', generationNumber: 2 })
+  })
+
+  it('discards a crashed checkpoint whose generation was superseded and never finalized', async () => {
+    const state = new MemoryState()
+    state.value = stagedCheckpoint()
+    const competitor = competitorGeneration()
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async (_conversation, after) => (
+        [competitor].filter(item => item.generationNumber > after)
+      )),
+      begin: vi.fn(async () => competitor),
+      finalize: vi.fn(),
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    mls.discardPendingCommit.mockResolvedValue({ discarded: true, epoch: 2, revision: 6 })
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([]),
+    )
+
+    await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
+      .resolves.toMatchObject({ status: 'ready', generationNumber: 3, epoch: 3 })
+    expect(server.finalize).not.toHaveBeenCalled()
+    expect(mls.discardPendingCommit).toHaveBeenCalledOnce()
+    expect(mls.confirmPendingCommit).not.toHaveBeenCalled()
+    expect(mls.applyCommit).toHaveBeenCalledWith(expect.objectContaining({
+      commit: new Uint8Array([77]),
+    }))
+  })
+
+  it('merges a finalized checkpoint before applying the generation that superseded it', async () => {
+    const state = new MemoryState()
+    state.value = stagedCheckpoint()
+    const ours = incrementalGeneration('ready')
+    const next: ConversationCryptoGeneration = {
+      ...competitorGeneration(),
+      epoch: 4,
+      commit: new Uint8Array([88]),
+    }
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async (_conversation, after) => (
+        [ours, next].filter(item => item.generationNumber > after)
+      )),
+      begin: vi.fn(async () => next),
+      finalize: vi.fn(),
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    mls.applyCommit.mockResolvedValue({ epoch: 4, revision: 7 })
+    const beforeEpochAdvance = vi.fn(async () => undefined)
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([]),
+    )
+
+    await expect(useCase.execute(
+      { conversationId, deviceId: coordinatorDeviceId },
+      { beforeEpochAdvance },
+    )).resolves.toMatchObject({ status: 'ready', generationNumber: 3, epoch: 4 })
+    expect(mls.discardPendingCommit).not.toHaveBeenCalled()
+    expect(mls.confirmPendingCommit).toHaveBeenCalledWith({ conversationId, epoch: 3 })
+    expect(mls.confirmPendingCommit.mock.invocationCallOrder[0]!)
+      .toBeLessThan(mls.applyCommit.mock.invocationCallOrder[0]!)
+    expect(mls.applyCommit).toHaveBeenCalledWith(expect.objectContaining({
+      commit: new Uint8Array([88]),
+    }))
+    expect(beforeEpochAdvance).toHaveBeenCalledTimes(2)
+    expect(state.saveCalls.map(item => `${item.phase}:${item.generationNumber}`)).toEqual([
+      'ready:2',
+      'commit-applied:3',
+      'ready:3',
+    ])
+  })
+
+  it('reports a legacy merged checkpoint that the server superseded as lost local state', async () => {
+    const state = new MemoryState()
+    const {
+      baseGenerationId: _baseGenerationId,
+      baseGenerationNumber: _baseGenerationNumber,
+      baseEpoch: _baseEpoch,
+      ...legacy
+    } = stagedCheckpoint()
+    state.value = legacy
+    const competitor = competitorGeneration()
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async (_conversation, after) => (
+        [competitor].filter(item => item.generationNumber > after)
+      )),
+      begin: vi.fn(async () => competitor),
+      finalize: vi.fn(),
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    mls.inspectConversation.mockResolvedValue({
+      epoch: 3,
+      deviceIds: [coordinatorDeviceId, memberDeviceId, newDeviceId],
+      revision: 9,
+    })
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([]),
+    )
+
+    await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
+      .rejects.toMatchObject({ code: 'local-state-lost' })
+    expect(mls.applyCommit).not.toHaveBeenCalled()
+    expect(mls.discardPendingCommit).not.toHaveBeenCalled()
+    expect(mls.confirmPendingCommit).not.toHaveBeenCalled()
+    expect(state.value).toBe(legacy)
+  })
+
+  it('drops a superseded staged initial group and joins the accepted Welcome', async () => {
+    const state = new MemoryState()
+    state.value = {
+      ...readyLocalState(coordinatorDeviceId),
+      bootstrapRequestId: retryRequestId,
+      phase: 'coordinator-checkpointed',
+      commit: new Uint8Array([1]),
+      ratchetTree: new Uint8Array([3]),
+      welcome: new Uint8Array([2]),
+      targetDeviceIds: [memberDeviceId],
+      baseGenerationId: null,
+      baseGenerationNumber: null,
+      baseEpoch: null,
+    }
+    const accepted: ConversationCryptoGeneration = {
+      ...generation('ready', memberDeviceId, coordinatorDeviceId),
+      generationId: secondGenerationId,
+      generationNumber: 2,
+    }
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async (_conversation, after) => (
+        [accepted].filter(item => item.generationNumber > after)
+      )),
+      begin: vi.fn(async () => accepted),
+      finalize: vi.fn(),
+      acknowledgeWelcome: vi.fn(async () => undefined),
+    }
+    const mls = new FakeMls()
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([requestId]),
+    )
+
+    await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
+      .resolves.toMatchObject({ status: 'ready', generationNumber: 2, epoch: 2 })
+    expect(server.begin).toHaveBeenCalledWith(conversationId, retryRequestId)
+    expect(mls.discardPendingCommit).toHaveBeenCalledOnce()
+    expect(mls.confirmPendingCommit).not.toHaveBeenCalled()
+    expect(mls.joinConversation).toHaveBeenCalledWith({
+      conversationId,
+      welcome: new Uint8Array([2]),
+      ratchetTree: new Uint8Array([3]),
+    })
+    expect(state.saveCalls[0]).toMatchObject({
+      phase: 'bootstrap-requested',
+      bootstrapRequestId: requestId,
+      generationId: null,
+    })
+    expect(state.value).toMatchObject({ phase: 'ready', generationNumber: 2 })
+  })
+
+  it('fails closed when the discarded group is not at the checkpoint base epoch', async () => {
+    const state = new MemoryState()
+    state.value = stagedCheckpoint()
+    const competitor = competitorGeneration()
+    const server: ConversationCryptoGateway = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(async () => [competitor]),
+      begin: vi.fn(async () => competitor),
+      finalize: vi.fn(),
+      acknowledgeWelcome: vi.fn(),
+    }
+    const mls = new FakeMls()
+    mls.discardPendingCommit.mockResolvedValue({ discarded: true, epoch: 3, revision: 6 })
+    const useCase = new ReconcileConversationCrypto(
+      server, state, new FakeDeviceCrypto(), mls, new FixedIds([]),
+    )
+
+    await expect(useCase.execute({ conversationId, deviceId: coordinatorDeviceId }))
+      .rejects.toMatchObject({ code: 'local-state-lost' })
+    expect(mls.applyCommit).not.toHaveBeenCalled()
+  })
+})
+
+function stagedCheckpoint(): ConversationCryptoLocalState {
+  return {
+    ownerDeviceId: coordinatorDeviceId,
+    conversationId,
+    bootstrapRequestId: requestId,
+    generationId: secondGenerationId,
+    generationNumber: 2,
+    phase: 'coordinator-update-checkpointed',
+    epoch: 3,
+    commit: new Uint8Array([9]),
+    ratchetTree: new Uint8Array([11]),
+    welcome: new Uint8Array([10]),
+    targetDeviceIds: [newDeviceId],
+    baseGenerationId: generationId,
+    baseGenerationNumber: 1,
+    baseEpoch: 2,
+    updatedAt: '2026-08-11T12:02:00Z',
+  }
+}
+
+function competitorGeneration(): ConversationCryptoGeneration {
+  return {
+    ...incrementalGeneration('ready'),
+    generationId: thirdGenerationId,
+    generationNumber: 3,
+    coordinatorDeviceId: memberDeviceId,
+    epoch: 3,
+    commit: new Uint8Array([77]),
+  }
+}
 
 function readyLocalState(ownerDeviceId: string): ConversationCryptoLocalState {
   return {

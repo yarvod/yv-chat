@@ -7,6 +7,7 @@ const IV_LENGTH = 12
 const MAX_SERIALIZED_BYTES = 65_536
 const MAX_CIPHERTEXT_BASE64_LENGTH = 48_000
 const MAX_LOCAL_PLAINTEXT_LENGTH = 32_000
+const MAX_CRYPTO_REFRESH_COUNT = 1_000
 
 export interface OutboxKeyRecord {
   ownerUserId: string
@@ -58,6 +59,18 @@ function parseOutboxMessage(
   const cryptoGenerationId = item.cryptoGenerationId ?? null
   const cryptoEpoch = item.cryptoEpoch ?? null
   const attachmentIds = item.attachmentIds ?? []
+  const cryptoRefreshRequired = item.cryptoRefreshRequired
+  const cryptoRefreshCount = item.cryptoRefreshCount
+  if (
+    (cryptoRefreshRequired !== undefined && cryptoRefreshRequired !== true)
+    || (cryptoRefreshCount !== undefined && (
+      !Number.isSafeInteger(cryptoRefreshCount)
+      || Number(cryptoRefreshCount) < 0
+      || Number(cryptoRefreshCount) > MAX_CRYPTO_REFRESH_COUNT
+    ))
+  ) {
+    throw new MessageOutboxError('corrupt')
+  }
   if (
     (status !== 'pending' && status !== 'sending' && status !== 'sent' && status !== 'failed')
     || (failureCode !== null && failureCode !== 'conflict'
@@ -102,6 +115,8 @@ function parseOutboxMessage(
     cryptoGenerationId,
     cryptoEpoch: cryptoEpoch === null ? null : Number(cryptoEpoch),
     ...(attachmentIds.length > 0 ? { attachmentIds: attachmentIds.map(String) } : {}),
+    ...(cryptoRefreshRequired === true ? { cryptoRefreshRequired: true as const } : {}),
+    ...(cryptoRefreshCount === undefined ? {} : { cryptoRefreshCount: Number(cryptoRefreshCount) }),
     status,
     attemptCount: Number(item.attemptCount),
     createdAt: item.createdAt,
@@ -121,6 +136,9 @@ function parseOutboxMessage(
     )
     || (parsed.protocolVersion !== 2 && (
       parsed.cryptoGenerationId !== null || parsed.cryptoEpoch !== null
+    ))
+    || ((parsed.cryptoRefreshRequired === true || parsed.cryptoRefreshCount !== undefined) && (
+      parsed.protocolVersion !== 2 || parsed.localPlaintext === undefined
     ))
     || Date.parse(parsed.updatedAt) < Date.parse(parsed.createdAt)
     || (parsed.status !== 'pending' && parsed.attemptCount === 0)

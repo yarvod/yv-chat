@@ -12,6 +12,9 @@ import type {
   BootstrapMlsConversationCommand,
   BootstrapMlsConversationResult,
   ApplyMlsCommitCommand,
+  ConfirmMlsCommitCommand,
+  DiscardMlsCommitCommand,
+  DiscardMlsCommitResult,
   JoinMlsConversationCommand,
   InspectMlsConversationCommand,
   MlsConversationInspectionResult,
@@ -118,12 +121,12 @@ export class CryptoWorkerClient implements DeviceCryptoGateway, MlsConversationG
     return result
   }
 
-  async bootstrapConversation(
+  async stageInitialConversation(
     command: BootstrapMlsConversationCommand,
   ): Promise<BootstrapMlsConversationResult> {
     const result = await this.send(mlsRequestEnvelope(
       this.requestId(),
-      'mls-bootstrap',
+      'mls-stage-initial',
       command,
     ))
     if (!('commit' in result)) throw new DeviceCryptoError('worker-protocol')
@@ -158,11 +161,39 @@ export class CryptoWorkerClient implements DeviceCryptoGateway, MlsConversationG
     return result
   }
 
-  async updateConversation(
+  async stageConversationUpdate(
     command: UpdateMlsConversationCommand,
   ): Promise<UpdateMlsConversationResult> {
-    const result = await this.send(mlsRequestEnvelope(this.requestId(), 'mls-update', command))
+    const result = await this.send(mlsRequestEnvelope(
+      this.requestId(),
+      'mls-stage-update',
+      command,
+    ))
     if (!('commit' in result)) throw new DeviceCryptoError('worker-protocol')
+    return result
+  }
+
+  async confirmPendingCommit(
+    command: ConfirmMlsCommitCommand,
+  ): Promise<MlsConversationStateResult> {
+    const result = await this.send(mlsRequestEnvelope(
+      this.requestId(),
+      'mls-confirm-commit',
+      command,
+    ))
+    if (!isConversationState(result) || result.epoch !== command.epoch) {
+      throw new DeviceCryptoError('worker-protocol')
+    }
+    return result
+  }
+
+  async discardPendingCommit(command: DiscardMlsCommitCommand): Promise<DiscardMlsCommitResult> {
+    const result = await this.send(mlsRequestEnvelope(
+      this.requestId(),
+      'mls-discard-commit',
+      command,
+    ))
+    if (!('discarded' in result)) throw new DeviceCryptoError('worker-protocol')
     return result
   }
 
@@ -297,6 +328,9 @@ function isDeviceIdentity(result: WorkerResult): result is DeviceCryptoIdentity 
 function isConversationState(result: WorkerResult): result is MlsConversationStateResult {
   return 'epoch' in result
     && 'revision' in result
+    && typeof result.epoch === 'number'
     && !('commit' in result)
     && !('ciphertext' in result)
+    && !('deviceIds' in result)
+    && !('discarded' in result)
 }

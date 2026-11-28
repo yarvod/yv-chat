@@ -61,8 +61,8 @@ frontend-test:
 
 frontend-build:
 	cd frontend && npm run build
-	test -s frontend/.output/public/crypto/v10/yv_chat_openmls_provider_bg.wasm
-	grep -q 'crypto/v10/yv_chat_openmls_provider_bg.wasm' frontend/.output/public/sw.js
+	test -s frontend/.output/public/crypto/v11/yv_chat_openmls_provider_bg.wasm
+	grep -q 'crypto/v11/yv_chat_openmls_provider_bg.wasm' frontend/.output/public/sw.js
 	find frontend/.output/public/_nuxt -name 'device-crypto.worker-*.js' -type f | grep -q .
 
 crypto-format:
@@ -96,6 +96,10 @@ crypto-wasm-bindgen: crypto-wasm
 	grep -q 'generateKeyPackages(count: number)' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
 	grep -q 'updateMembersAndMerge(conversation_id: string' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
 	grep -q 'applyCommitAndMerge(conversation_id: string' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
+	grep -q 'stageInitialMembers(conversation_id: string' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
+	grep -q 'stageMembersUpdate(conversation_id: string' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
+	grep -q 'confirmPendingCommit(conversation_id: string, expected_epoch: bigint): bigint' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
+	grep -q 'discardPendingCommit(conversation_id: string): void' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
 	grep -q 'rejoinConversation(conversation_id: string' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
 	grep -q 'inspectConversation(conversation_id: string' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
 	grep -q 'signCallBinding(role: string' crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
@@ -105,15 +109,15 @@ crypto-wasm-bindgen: crypto-wasm
 		crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts
 
 crypto-package: crypto-wasm-bindgen
-	install -d frontend/public/crypto/v10
+	install -d frontend/public/crypto/v11
 	install -m 0644 crypto/target/wasm-bindgen/yv_chat_openmls_provider.js \
-		frontend/public/crypto/v10/yv_chat_openmls_provider.js
+		frontend/public/crypto/v11/yv_chat_openmls_provider.js
 	install -m 0644 crypto/target/wasm-bindgen/yv_chat_openmls_provider.d.ts \
-		frontend/public/crypto/v10/yv_chat_openmls_provider.d.ts
+		frontend/public/crypto/v11/yv_chat_openmls_provider.d.ts
 	install -m 0644 crypto/target/wasm-bindgen/yv_chat_openmls_provider_bg.wasm \
-		frontend/public/crypto/v10/yv_chat_openmls_provider_bg.wasm
+		frontend/public/crypto/v11/yv_chat_openmls_provider_bg.wasm
 	install -m 0644 crypto/target/wasm-bindgen/yv_chat_openmls_provider_bg.wasm.d.ts \
-		frontend/public/crypto/v10/yv_chat_openmls_provider_bg.wasm.d.ts
+		frontend/public/crypto/v11/yv_chat_openmls_provider_bg.wasm.d.ts
 
 crypto-feature-check:
 	cd crypto && ! $(CARGO) tree --locked -e features -i openmls | \

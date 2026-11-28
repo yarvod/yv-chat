@@ -9,6 +9,8 @@ import {
   type ConversationHistoryWindow,
 } from '../../application/messaging/conversation-history'
 import { localMessengerScope } from '../../application/messaging/local-messenger-scope'
+import type { ConversationDecryptLock } from '../../application/messaging/conversation-decrypt-lock'
+import type { RetentionDrainCursor } from '../../application/ports/retention-drain-cursor'
 import type { ListConversationReadStates } from '../../application/messaging/list-conversation-read-states'
 import type { DeleteMessageForEveryone } from '../../application/messaging/delete-message-for-everyone'
 import type { AddGroupMember } from '../../application/conversations/add-group-member'
@@ -136,6 +138,10 @@ export interface MessengerDependencies extends MessageOutboxDependencies {
     drainer: (conversationId: string) => Promise<void>,
   ) => void
   invalidateConversationCrypto?: (conversationId: string) => void
+  /** Runtime-wide MLS processing lock shared with the layout epoch drainer. */
+  conversationDecryptLock?: ConversationDecryptLock
+  /** Non-secret persisted progress of the pre-Commit retention drain. */
+  retentionDrainCursor?: RetentionDrainCursor
   subscribeDeviceHistorySync?: (
     listener: (progress: DeviceHistorySyncProgress) => void,
   ) => () => void
@@ -162,6 +168,9 @@ export function useMessenger(
       deliverOutboxMessage: $frontend.deliverOutboxMessage,
       acknowledgeOutboxMessage: $frontend.acknowledgeOutboxMessage,
       retryOutboxMessage: $frontend.retryOutboxMessage,
+      reprotectOutboxMessage: $frontend.reprotectOutboxMessage,
+      conversationDecryptLock: $frontend.conversationDecryptLock,
+      retentionDrainCursor: $frontend.retentionDrainCursor,
       listConversationReadStates: $frontend.listConversationReadStates,
       markConversationRead: $frontend.markConversationRead,
       dismissReadNotifications: $frontend.dismissReadNotifications,
@@ -253,6 +262,10 @@ export function useMessenger(
     messageProtection,
     directAttachmentSecrets,
     actorUserId,
+    {
+      decryptLock: dependencies.conversationDecryptLock,
+      drainCursor: dependencies.retentionDrainCursor,
+    },
   )
   dependencies.configureCryptoEpochDrainer?.(
     conversationId => history.cacheRetainedBeforeEpochAdvance(conversationId),
@@ -1401,7 +1414,9 @@ export function useMessenger(
     if (polling || state.phase === 'loading') return
     polling = true
     try {
-      await outbox.flush()
+      // Apply crypto invalidations from the sync page before delivering the
+      // outbox: otherwise queued v2 messages could be encrypted/sent against a
+      // stale cached READY generation and be rejected by the server.
       let pages = 0
       let hasMore = true
       let conversationsChanged = false
@@ -1421,6 +1436,7 @@ export function useMessenger(
           await reloadConversations()
           await Promise.all([reloadReadStates(), reloadDeliveryStates()])
           await reconcileAllDirectConversations()
+          await outbox.flush()
           if (state.activeConversationId) {
             resetHistoryWindow()
             await loadLatestHistory(state.activeConversationId)
@@ -1469,6 +1485,7 @@ export function useMessenger(
       }
       if (conversationsChanged) await reloadConversations()
       await reconcileDirectConversations(cryptoChangedConversationIds)
+      await outbox.flush()
       for (const event of deletedMessageEvents.values()) {
         let tombstone: TimelineMessage
         try {
@@ -1515,6 +1532,10 @@ export function useMessenger(
       state.message = null
     } catch (error) {
       fail(error)
+      // Keep retrying queued messages when only the sync stream failed.
+      if (!(error instanceof ApplicationError && error.status === 401)) {
+        await outbox.flush().catch(() => undefined)
+      }
     } finally {
       polling = false
     }

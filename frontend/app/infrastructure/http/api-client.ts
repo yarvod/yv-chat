@@ -20,6 +20,27 @@ function csrfToken(): string | null {
   return item ? decodeURIComponent(item.slice(prefix.length)) : null
 }
 
+const MAX_ERROR_REASON_LENGTH = 200
+
+/**
+ * Read only a short FastAPI `detail` string. It drives typed client policy
+ * (for example stale MLS generation vs idempotency conflict); bodies of other
+ * shapes are ignored instead of being surfaced or logged.
+ */
+async function errorReason(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json()
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
+    const detail = (body as Record<string, unknown>).detail
+    return typeof detail === 'string' && detail.length > 0
+      && detail.length <= MAX_ERROR_REASON_LENGTH
+      ? detail
+      : null
+  } catch {
+    return null
+  }
+}
+
 export function resolveApiUrl(path: string, apiOrigin: string): string {
   if (!path.startsWith('/')) throw new TypeError('API path must be absolute')
   return apiOrigin ? new URL(path, apiOrigin).toString() : path
@@ -59,7 +80,12 @@ export class ApiClient {
       throw new ApplicationError(null, 'network', 'network unavailable')
     }
     if (!response.ok) {
-      throw new ApplicationError(response.status, 'http', `request failed: ${response.status}`)
+      throw new ApplicationError(
+        response.status,
+        'http',
+        `request failed: ${response.status}`,
+        await errorReason(response),
+      )
     }
     if (response.status === 204) return null
     try {

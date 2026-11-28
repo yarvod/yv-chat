@@ -1,7 +1,10 @@
 import { reactive, readonly } from 'vue'
 
 import type { AcknowledgeOutboxMessage } from '../../application/messaging/acknowledge-outbox-message'
-import type { DeliverOutboxMessage } from '../../application/messaging/deliver-outbox-message'
+import type {
+  DeliverOutboxMessage,
+  OutboxDeliveryResult,
+} from '../../application/messaging/deliver-outbox-message'
 import type { ListOutboxMessages } from '../../application/messaging/list-outbox-messages'
 import {
   prepareOutgoingMessageView,
@@ -10,6 +13,10 @@ import {
 import type { ProtocolMessageProtection } from '../../application/messaging/message-protection'
 import type { QueueOutgoingMessage } from '../../application/messaging/queue-outgoing-message'
 import type { RetryOutboxMessage } from '../../application/messaging/retry-outbox-message'
+import type {
+  ReprotectOutboxMessage,
+  ReprotectOutboxResult,
+} from '../../application/messaging/reprotect-outbox-message'
 import type { HapticsPort } from '../../application/ports/haptics'
 import { MessageOutboxError } from '../../application/ports/message-outbox'
 import type { ConversationType, SendMessageReceipt } from '../../domain/messaging/models'
@@ -24,8 +31,14 @@ export interface MessageOutboxDependencies {
   deliverOutboxMessage: DeliverOutboxMessage
   acknowledgeOutboxMessage: AcknowledgeOutboxMessage
   retryOutboxMessage: RetryOutboxMessage
+  /** Re-encrypts MLS v2 entries rejected as bound to a superseded generation. */
+  reprotectOutboxMessage?: Pick<ReprotectOutboxMessage, 'execute'>
   directAttachmentSecrets?: DirectAttachmentSecrets
 }
+
+type FlushDeliveryResult =
+  | Exclude<OutboxDeliveryResult, { kind: 'crypto-stale' }>
+  | Exclude<ReprotectOutboxResult, { kind: 'ready' }>
 
 export interface MessageOutboxCallbacks {
   reconcile(message: OutboxMessage, receipt: SendMessageReceipt): Promise<void>
@@ -54,6 +67,7 @@ export function useMessageOutbox(
     deliverOutboxMessage,
     acknowledgeOutboxMessage,
     retryOutboxMessage,
+    reprotectOutboxMessage,
     directAttachmentSecrets,
   } = dependencies
   const state = reactive<MessageOutboxState>({
@@ -150,6 +164,29 @@ export function useMessageOutbox(
     }
   }
 
+  /**
+   * Deliver one entry. A stale-generation rejection re-encrypts once in the
+   * same pass after a fresh reconciliation; repeated rejections are deferred
+   * by the stored backoff instead of looping.
+   */
+  async function deliverWithCryptoRefresh(message: OutboxMessage): Promise<FlushDeliveryResult> {
+    let current = message
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      if (current.cryptoRefreshRequired) {
+        if (!reprotectOutboxMessage) return { kind: 'deferred', message: current }
+        const refreshed = await reprotectOutboxMessage.execute(current)
+        await replaceView(refreshed.message)
+        if (refreshed.kind !== 'ready') return refreshed
+        current = refreshed.message
+      }
+      const result = await deliverOutboxMessage.execute(current)
+      if (result.kind !== 'crypto-stale') return result
+      await replaceView(result.message)
+      current = result.message
+    }
+    return { kind: 'deferred', message: current }
+  }
+
   async function flush(): Promise<void> {
     if (flushing) {
       flushQueued = true
@@ -166,7 +203,7 @@ export function useMessageOutbox(
         for (const message of messages) {
           if (blockedConversations.has(message.conversationId)) continue
           if (message.status === 'failed') continue
-          const result = await deliverOutboxMessage.execute(message)
+          const result = await deliverWithCryptoRefresh(message)
           await replaceView(result.message)
           if (result.kind === 'deferred' || result.kind === 'retryable') {
             blockedConversations.add(message.conversationId)

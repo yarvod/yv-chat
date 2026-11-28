@@ -127,6 +127,13 @@ export default defineNuxtConfig({
         'crypto/v3/**/*',
         'crypto/v4/**/*',
         'crypto/v5/**/*',
+        // Earlier bindings stay served for already-open Workers (rolling
+        // compatibility) but only the current /crypto/v11/ binding is precached.
+        'crypto/v6/**/*',
+        'crypto/v7/**/*',
+        'crypto/v8/**/*',
+        'crypto/v9/**/*',
+        'crypto/v10/**/*',
       ],
     },
   },

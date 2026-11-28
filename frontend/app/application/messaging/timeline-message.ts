@@ -36,10 +36,19 @@ function unavailableLabel(error: unknown): string {
   return 'Не удалось расшифровать или проверить сообщение.'
 }
 
+export interface PrepareTimelineMessageOptions {
+  /**
+   * The caller already attempted `unprotectText` for this envelope and it
+   * failed. MLS decryption consumes ratchet state, so it is not retried here.
+   */
+  readonly decryptFailure?: unknown
+}
+
 export async function prepareTimelineMessage(
   message: ArchivedMessage,
   protection: ProtocolMessageProtection,
   directSecrets?: DirectAttachmentSecrets,
+  options: PrepareTimelineMessageOptions = {},
 ): Promise<TimelineMessage> {
   const { localPlaintext: _localPlaintext, ...envelope } = message
   if (message.ciphertextBase64 === null) {
@@ -47,6 +56,14 @@ export async function prepareTimelineMessage(
       ...envelope,
       contentState: 'deleted',
       displayBody: null,
+      contentSecure: false,
+    }
+  }
+  if (!message.localPlaintext && 'decryptFailure' in options) {
+    return {
+      ...envelope,
+      contentState: 'unavailable',
+      displayBody: unavailableLabel(options.decryptFailure),
       contentSecure: false,
     }
   }

@@ -62,6 +62,8 @@ describe('PWA install assets', () => {
     expect(config).toContain("'crypto/v1/**/*'")
     expect(config).toContain("'crypto/v2/**/*'")
     expect(config).toContain("'crypto/v3/**/*'")
+    expect(config).toContain("'crypto/v10/**/*'")
+    expect(config).not.toContain("'crypto/v11/**/*'")
   })
 
   it('locks viewport zoom only in installed mode and leaves browser tabs scalable', () => {

@@ -100,7 +100,8 @@ describe('retained history epoch drain', () => {
 
     expect(listMessages.mock.calls.map(call => call[1])).toEqual([0, 100])
     expect(decrypted).toEqual(Array.from({ length: 101 }, (_, index) => index + 1))
-    expect(put).toHaveBeenCalledTimes(4)
+    // One write per server page: new envelopes carry their decrypted content.
+    expect(put).toHaveBeenCalledTimes(2)
     const recoveredPages = put.mock.calls
       .map(call => call[2] as Array<OpaqueMessage & { localPlaintext?: string }>)
       .filter(page => page.some(item => item.localPlaintext !== undefined))

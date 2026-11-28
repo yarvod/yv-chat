@@ -19,6 +19,9 @@ import type {
   BootstrapMlsConversationCommand,
   BootstrapMlsConversationResult,
   ApplyMlsCommitCommand,
+  ConfirmMlsCommitCommand,
+  DiscardMlsCommitCommand,
+  DiscardMlsCommitResult,
   JoinMlsConversationCommand,
   InspectMlsConversationCommand,
   MlsConversationInspectionResult,
@@ -118,13 +121,34 @@ export class DeviceCryptoSession implements MlsConversationGateway, CallIdentity
   }
 
   reconcile(command: ReconcileConversationCryptoCommand): Promise<ReconcileConversationCryptoResult> {
-    return this.requireActive().reconcile.execute(command)
+    const active = this.requireActive()
+    return active.reconcile.execute(command, {
+      onLocalStateReset: conversationId => {
+        if (this.active === active) this.readyConversations.delete(conversationId)
+      },
+    })
   }
 
-  bootstrapConversation(
+  stageInitialConversation(
     command: BootstrapMlsConversationCommand,
   ): Promise<BootstrapMlsConversationResult> {
-    return this.requireActive().gateway.bootstrapConversation(command)
+    return this.requireActive().gateway.stageInitialConversation(command)
+  }
+
+  stageConversationUpdate(
+    command: UpdateMlsConversationCommand,
+  ): Promise<UpdateMlsConversationResult> {
+    return this.requireActive().gateway.stageConversationUpdate(command)
+  }
+
+  confirmPendingCommit(command: ConfirmMlsCommitCommand): Promise<MlsConversationStateResult> {
+    this.readyConversations.delete(command.conversationId)
+    return this.requireActive().gateway.confirmPendingCommit(command)
+  }
+
+  discardPendingCommit(command: DiscardMlsCommitCommand): Promise<DiscardMlsCommitResult> {
+    this.readyConversations.delete(command.conversationId)
+    return this.requireActive().gateway.discardPendingCommit(command)
   }
 
   inspectConversation(
@@ -139,10 +163,6 @@ export class DeviceCryptoSession implements MlsConversationGateway, CallIdentity
 
   rejoinConversation(command: JoinMlsConversationCommand): Promise<MlsConversationStateResult> {
     return this.requireActive().gateway.rejoinConversation(command)
-  }
-
-  updateConversation(command: UpdateMlsConversationCommand): Promise<UpdateMlsConversationResult> {
-    return this.requireActive().gateway.updateConversation(command)
   }
 
   applyCommit(command: ApplyMlsCommitCommand): Promise<MlsConversationStateResult> {
@@ -238,7 +258,14 @@ export class DeviceCryptoSession implements MlsConversationGateway, CallIdentity
         conversationId,
         deviceId: active.initialized.identity.deviceId,
       },
-      { beforeEpochAdvance: this.epochDrainers.get(active.binding) },
+      {
+        beforeEpochAdvance: this.epochDrainers.get(active.binding),
+        // A discarded/superseded staged Commit means any cached READY binding
+        // for this conversation may describe a generation this device left.
+        onLocalStateReset: resetConversationId => {
+          if (this.active === active) this.readyConversations.delete(resetConversationId)
+        },
+      },
     )
   }
 

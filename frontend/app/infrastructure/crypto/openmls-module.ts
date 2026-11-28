@@ -1,8 +1,9 @@
 import { DeviceCryptoError } from '../../application/device-crypto/errors'
 
 // A new immutable path is mandatory whenever the generated JS/WASM binding changes.
-// v10 receives signed trees containing aged leaves; prior builds remain rolling assets.
-const MODULE_URL = '/crypto/v10/yv_chat_openmls_provider.js'
+// v11 stages coordinator Commits until server finalization and widens the
+// sender-ratchet out-of-order window; prior builds remain rolling assets.
+const MODULE_URL = '/crypto/v11/yv_chat_openmls_provider.js'
 
 export interface OpenMlsSealedSnapshot {
   readonly revision: bigint
@@ -19,6 +20,8 @@ export interface OpenMlsDeviceBootstrap {
   initialKeyPackageRef(): string
   generateKeyPackages(count: number): Uint8Array[]
   fingerprint(): string
+  // Merge-before-finalize variants. The Worker protocol no longer exposes them:
+  // they remain only for in-Worker fixtures of earlier binding versions.
   createConversation(conversationId: string): bigint
   inspectConversation(conversationId: string): OpenMlsConversationStateOutput | undefined
   addMembersAndMerge(
@@ -30,6 +33,17 @@ export interface OpenMlsDeviceBootstrap {
     desiredDeviceIds: string[],
     serializedKeyPackages: Uint8Array[],
   ): OpenMlsConversationBootstrapOutput
+  stageInitialMembers(
+    conversationId: string,
+    serializedKeyPackages: Uint8Array[],
+  ): OpenMlsConversationBootstrapOutput
+  stageMembersUpdate(
+    conversationId: string,
+    desiredDeviceIds: string[],
+    serializedKeyPackages: Uint8Array[],
+  ): OpenMlsConversationBootstrapOutput
+  confirmPendingCommit(conversationId: string, expectedEpoch: bigint): bigint
+  discardPendingCommit(conversationId: string): void
   applyCommitAndMerge(
     conversationId: string,
     commit: Uint8Array,
@@ -149,11 +163,12 @@ function isOpenMlsModule(value: unknown): value is OpenMlsModule {
     && typeof candidate.DeviceBootstrap.restoreSealedState === 'function'
     && typeof candidate.validatePublicKeyPackage === 'function'
     && typeof prototype?.initialKeyPackageRef === 'function'
-    && typeof prototype?.createConversation === 'function'
-    && typeof prototype.inspectConversation === 'function'
+    && typeof prototype?.inspectConversation === 'function'
     && typeof prototype.generateKeyPackages === 'function'
-    && typeof prototype.addMembersAndMerge === 'function'
-    && typeof prototype.updateMembersAndMerge === 'function'
+    && typeof prototype.stageInitialMembers === 'function'
+    && typeof prototype.stageMembersUpdate === 'function'
+    && typeof prototype.confirmPendingCommit === 'function'
+    && typeof prototype.discardPendingCommit === 'function'
     && typeof prototype.applyCommitAndMerge === 'function'
     && typeof prototype.joinConversation === 'function'
     && typeof prototype.rejoinConversation === 'function'

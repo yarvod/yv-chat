@@ -4,6 +4,9 @@ import type {
   BootstrapMlsConversationCommand,
   BootstrapMlsConversationResult,
   ApplyMlsCommitCommand,
+  ConfirmMlsCommitCommand,
+  DiscardMlsCommitCommand,
+  DiscardMlsCommitResult,
   JoinMlsConversationCommand,
   InspectMlsConversationCommand,
   MlsConversationInspectionResult,
@@ -27,18 +30,23 @@ interface WorkerRequestBase {
   requestId: string
 }
 
+// Coordinators only stage Commits: there is deliberately no envelope that
+// creates and merges a Commit before the server finalized its generation.
 export type MlsWorkerRequest =
-  | (WorkerRequestBase & { type: 'mls-bootstrap', command: BootstrapMlsConversationCommand })
+  | (WorkerRequestBase & { type: 'mls-stage-initial', command: BootstrapMlsConversationCommand })
   | (WorkerRequestBase & { type: 'mls-inspect', command: InspectMlsConversationCommand })
   | (WorkerRequestBase & { type: 'mls-join', command: JoinMlsConversationCommand })
   | (WorkerRequestBase & { type: 'mls-rejoin', command: JoinMlsConversationCommand })
-  | (WorkerRequestBase & { type: 'mls-update', command: UpdateMlsConversationCommand })
+  | (WorkerRequestBase & { type: 'mls-stage-update', command: UpdateMlsConversationCommand })
+  | (WorkerRequestBase & { type: 'mls-confirm-commit', command: ConfirmMlsCommitCommand })
+  | (WorkerRequestBase & { type: 'mls-discard-commit', command: DiscardMlsCommitCommand })
   | (WorkerRequestBase & { type: 'mls-apply-commit', command: ApplyMlsCommitCommand })
   | (WorkerRequestBase & { type: 'mls-protect', command: ProtectMlsMessageCommand })
   | (WorkerRequestBase & { type: 'mls-unprotect', command: UnprotectMlsMessageCommand })
 
 export type MlsWorkerResult =
   | BootstrapMlsConversationResult
+  | DiscardMlsCommitResult
   | MlsConversationInspectionResult
   | MlsConversationStateResult
   | ProtectMlsMessageResult
@@ -120,6 +128,15 @@ function validUpdateCommand(value: unknown): value is UpdateMlsConversationComma
     && candidate.keyPackages.every(item => validBytes(item, MAX_WIRE_BYTES))
 }
 
+function validConfirmCommitCommand(value: unknown): value is ConfirmMlsCommitCommand {
+  const candidate = record(value)
+  return candidate !== null
+    && exactKeys(candidate, ['conversationId', 'epoch'])
+    && validUuid(candidate.conversationId)
+    && validEpoch(candidate.epoch)
+    && Number(candidate.epoch) > 0
+}
+
 function validApplyCommitCommand(value: unknown): value is ApplyMlsCommitCommand {
   const candidate = record(value)
   return candidate !== null
@@ -155,7 +172,7 @@ export function parseMlsWorkerRequest(value: unknown): MlsWorkerRequest | null {
     || !validUuid(candidate.requestId)
     || !exactKeys(candidate, ['command', 'requestId', 'type', 'version'])
   ) return null
-  if (candidate.type === 'mls-bootstrap' && validBootstrapCommand(candidate.command)) {
+  if (candidate.type === 'mls-stage-initial' && validBootstrapCommand(candidate.command)) {
     return { version: PROTOCOL_VERSION, requestId: candidate.requestId, type: candidate.type, command: candidate.command }
   }
   if (candidate.type === 'mls-inspect' && validInspectCommand(candidate.command)) {
@@ -167,7 +184,13 @@ export function parseMlsWorkerRequest(value: unknown): MlsWorkerRequest | null {
   if (candidate.type === 'mls-rejoin' && validJoinCommand(candidate.command)) {
     return { version: PROTOCOL_VERSION, requestId: candidate.requestId, type: candidate.type, command: candidate.command }
   }
-  if (candidate.type === 'mls-update' && validUpdateCommand(candidate.command)) {
+  if (candidate.type === 'mls-stage-update' && validUpdateCommand(candidate.command)) {
+    return { version: PROTOCOL_VERSION, requestId: candidate.requestId, type: candidate.type, command: candidate.command }
+  }
+  if (candidate.type === 'mls-confirm-commit' && validConfirmCommitCommand(candidate.command)) {
+    return { version: PROTOCOL_VERSION, requestId: candidate.requestId, type: candidate.type, command: candidate.command }
+  }
+  if (candidate.type === 'mls-discard-commit' && validInspectCommand(candidate.command)) {
     return { version: PROTOCOL_VERSION, requestId: candidate.requestId, type: candidate.type, command: candidate.command }
   }
   if (candidate.type === 'mls-apply-commit' && validApplyCommitCommand(candidate.command)) {
@@ -195,6 +218,11 @@ export function parseMlsWorkerResult(value: unknown): MlsWorkerResult | null {
         : validRoster(candidate.deviceIds)
     )
   ) return candidate as unknown as MlsConversationInspectionResult
+  if (
+    exactKeys(candidate, ['discarded', 'epoch', 'revision'])
+    && candidate.discarded === true
+    && (candidate.epoch === null || validEpoch(candidate.epoch))
+  ) return candidate as unknown as DiscardMlsCommitResult
   if (
     exactKeys(candidate, ['commit', 'epoch', 'ratchetTree', 'revision', 'welcome'])
     && validEpoch(candidate.epoch)
@@ -229,7 +257,7 @@ export function mlsRequestEnvelope(
   requestId: string,
   type: MlsWorkerRequest['type'],
   command: BootstrapMlsConversationCommand | JoinMlsConversationCommand
-    | InspectMlsConversationCommand
+    | InspectMlsConversationCommand | ConfirmMlsCommitCommand | DiscardMlsCommitCommand
     | UpdateMlsConversationCommand | ApplyMlsCommitCommand
     | ProtectMlsMessageCommand | UnprotectMlsMessageCommand,
 ): MlsWorkerRequest {

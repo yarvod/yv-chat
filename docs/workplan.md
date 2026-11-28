@@ -1,26 +1,44 @@
 # Текущий workplan
 
-## WP-152 — Подключение к старому диалогу и восстановление истории v9
+## WP-153 — Стабильная доставка MLS: staged Commit, окно out-of-order, перехват pending
 
-Статус: **развернуто, проверка на физических устройствах ожидается**.
-Backlog: `BL-FIX-079`. Дефекты: `BUG-148`–`BUG-151`.
+Статус: **реализовано локально, `make ci` проходит; коммит и rollout ожидаются**.
+Backlog: `BL-FIX-080`. Дефекты: `BUG-152`–`BUG-156`.
 
-1. Исключить устройства с истёкшими сессиями из согласования состава и отправки.
-   Подтверждённое устройство может заменить резервацию координатора, который
-   ещё не подтвердил свой Welcome. Обработать сохранённый Welcome во время
-   ожидания нового состава.
-2. Отбирать для новых операций пакеты, которые сервер получил менее 83 дней назад.
-   В v10 принимать подписанное дерево с историческим листом. Проверять срок
-   пакета в новых Add.
-3. Восстанавливать архив только после подтверждённой расшифровки на текущем
-   устройстве. Перепроверять доступность уже открытых сообщений при готовности MLS.
-4. Проверить серверные и frontend regressions, v9/v10 на release WASM и production
-   workflow. После обновления проверить HTTP, состояние диалога и Welcome ACK.
+1. Rust/OpenMLS v11: настроить `SenderRatchetConfiguration` для новых групп и
+   поднять сохранённую конфигурацию существующих групп через `set_configuration`
+   в state-changing операциях. Добавить `stageInitialMembers`,
+   `stageMembersUpdate`, `confirmPendingCommit`, `discardPendingCommit`; при
+   применении чужого Commit очищать свой pending Commit. Pending Commit переживает
+   seal/restore, v11 открывает snapshots v10. Пакет `/crypto/v11/`, v10 остаётся
+   rolling-compatibility asset.
+2. Frontend runtime/Worker: закрытые envelopes для stage/confirm/discard с тем же
+   durability barrier. Reconcile координатора: stage → checkpoint с базовой READY
+   generation → finalize → confirm. Вытеснение → discard → базовое READY состояние
+   → повторный reconcile. Crash recovery по сохранённому checkpoint. Старый
+   merge-нутый checkpoint вытесненной generation → `local-state-lost`.
+3. Frontend messaging: перешифрование outbox после 409 «conversation encryption is
+   not ready» с тем же `clientMessageId`; sync до flush в `poll()`; retention drain
+   с сохранённого курсора; сериализованная расшифровка чата по возрастанию sequence
+   и заполнение разрыва перед последней страницей; одна попытка расшифровки.
+4. Backend: подтверждённый лист перехватывает pending generation через
+   `CONVERSATION_CRYPTO_PENDING_TAKEOVER_SECONDS` (120 s по умолчанию);
+   вытесненный координатор получает `conversation_updated`.
 
-Готовность: проверки проходят, production отдаёт v10. Получение новых сообщений
-и двусторонний перенос на физических устройствах проверяются после обновления
-клиентов. Восстановление данных без сохранившихся ключей вне scope.
+Тесты: Rust (окно, апгрейд конфигурации, stage/confirm/discard, seal/restore,
+сценарий без раскола), release WASM v11 в Node, reconcile с fakes для вытеснения и
+crash recovery, outbox/drain/ordering, backend takeover и negative cases.
 
-Workflow `43227051774` развернул `fb3b70d`. Оба production origin
-прошли проверку API, Service Worker и v10. При первой проверке диалог был
-READY в generation 81, Welcome на телефоне ещё не подтверждён.
+Не входит: восстановление уже отколовшегося устройства без перелогина, звонки и UI
+загрузки (следующие workplans).
+
+Готовность: `make ci` проходит, v11 собран из exact toolchain, интеграционные тесты
+на release WASM v11 проходят. Проверка на физических устройствах после rollout.
+
+Результат локальной проверки: Rust 36/36, frontend 576/576 (83 файла, включая 7
+тестов на release WASM v11: staged confirm/discard, отказ без раскола, окно
+out-of-order, restore vault v10), backend 302 passed, 12 PostgreSQL integration
+tests пропущены без `TEST_DATABASE_URL`, production build, compose/deploy/docs
+checks. Остаток: импорт QR history (`SynchronizeDeviceHistory`) ещё не использует
+общий lock расшифровки; legacy-группы с `max_past_epochs = 0` по-прежнему зависят
+от drain; уже отколовшееся устройство восстанавливается только перелогином.

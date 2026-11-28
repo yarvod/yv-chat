@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from messenger.application.accounts.password_reset_policy import PasswordResetPolicy
 from messenger.application.attachments.policy import AttachmentPolicy
+from messenger.application.conversation_crypto.policy import ConversationCryptoPolicy
 from messenger.application.device_pairings.policy import DevicePairingPolicy
 from messenger.application.messaging.retention import MessageRetentionPolicy
 from messenger.application.security_events.policy import SecurityEventPolicy
@@ -66,6 +67,7 @@ class AppSettings(BaseSettings):
     session_touch_interval_seconds: int = Field(default=300, gt=0)
     device_pairing_ttl_seconds: int = Field(default=600, ge=60, le=1_800)
     device_pairing_retention_seconds: int = Field(default=86_400, ge=3_600, le=604_800)
+    conversation_crypto_pending_takeover_seconds: int = Field(default=120, ge=30, le=86_400)
     security_event_retention_seconds: int = Field(default=7_776_000, gt=0, le=31_536_000)
     sync_event_retention_seconds: int = Field(default=2_592_000, gt=0, le=31_536_000)
     message_ciphertext_retention_seconds: int = Field(default=2_592_000, gt=0, le=31_536_000)
@@ -345,6 +347,15 @@ class AppSettings(BaseSettings):
         return DevicePairingPolicy(
             ttl=timedelta(seconds=self.device_pairing_ttl_seconds),
             retention=timedelta(seconds=self.device_pairing_retention_seconds),
+        )
+
+    @property
+    def conversation_crypto_policy(self) -> ConversationCryptoPolicy:
+        """Build the MLS generation reservation liveness policy."""
+        return ConversationCryptoPolicy(
+            pending_takeover_after=timedelta(
+                seconds=self.conversation_crypto_pending_takeover_seconds
+            )
         )
 
     @property

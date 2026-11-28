@@ -11,6 +11,9 @@ import type {
   BootstrapMlsConversationCommand,
   BootstrapMlsConversationResult,
   ApplyMlsCommitCommand,
+  ConfirmMlsCommitCommand,
+  DiscardMlsCommitCommand,
+  DiscardMlsCommitResult,
   JoinMlsConversationCommand,
   InspectMlsConversationCommand,
   MlsConversationInspectionResult,
@@ -200,6 +203,11 @@ export class DeviceCryptoRuntime {
     })
   }
 
+  /**
+   * Merge-before-finalize variant kept for in-Worker fixtures of earlier
+   * binding versions. It is intentionally absent from the Worker protocol:
+   * coordinators use `stageInitialConversation` + `confirmPendingCommit`.
+   */
   async bootstrapConversation(
     command: BootstrapMlsConversationCommand,
   ): Promise<BootstrapMlsConversationResult> {
@@ -228,6 +236,121 @@ export class DeviceCryptoRuntime {
         }
       } finally {
         output.free()
+      }
+    })
+  }
+
+  /**
+   * Create the group and stage its initial add-members Commit. The staged
+   * Commit is part of the sealed state, but the creator stays at epoch 0 until
+   * `confirmPendingCommit` runs after authoritative server finalization.
+   */
+  async stageInitialConversation(
+    command: BootstrapMlsConversationCommand,
+  ): Promise<BootstrapMlsConversationResult> {
+    if (
+      !UUID_PATTERN.test(command.conversationId)
+      || command.keyPackages.length === 0
+      || command.keyPackages.length > MAX_MLS_ADD_MEMBERS
+      || command.keyPackages.some(item => (
+        !(item instanceof Uint8Array)
+        || item.byteLength === 0
+        || item.byteLength > MAX_KEY_PACKAGE_BYTES
+      ))
+    ) throw new DeviceCryptoError('invalid-request')
+    return await this.mutateAndCheckpoint(active => {
+      const output = stagedCommitOperation(() => active.stageInitialMembers(
+        command.conversationId,
+        command.keyPackages.map(item => item.slice()),
+      ))
+      try {
+        if (
+          !validWireBytes(output.commit)
+          || !validWireBytes(output.welcome)
+          || !validWireBytes(output.ratchetTree)
+        ) throw new DeviceCryptoError('operation-failed')
+        return {
+          commit: output.commit.slice(),
+          welcome: output.welcome.slice(),
+          ratchetTree: output.ratchetTree.slice(),
+          epoch: safeUnsignedInteger(output.epoch),
+        }
+      } finally {
+        output.free()
+      }
+    })
+  }
+
+  /** Stage the next membership Commit without advancing the local epoch. */
+  async stageConversationUpdate(
+    command: UpdateMlsConversationCommand,
+  ): Promise<UpdateMlsConversationResult> {
+    if (
+      !validConversationRoster(command.conversationId, command.desiredDeviceIds)
+      || command.keyPackages.length > MAX_MLS_ADD_MEMBERS
+      || command.keyPackages.some(item => !validWireBytes(item))
+    ) throw new DeviceCryptoError('invalid-request')
+    return await this.mutateAndCheckpoint(active => {
+      const output = stagedCommitOperation(() => active.stageMembersUpdate(
+        command.conversationId,
+        [...command.desiredDeviceIds],
+        command.keyPackages.map(item => item.slice()),
+      ))
+      try {
+        if (
+          !validWireBytes(output.commit)
+          || !validWireBytes(output.ratchetTree)
+          || (output.welcome.byteLength > 0 && !validWireBytes(output.welcome))
+        ) throw new DeviceCryptoError('operation-failed')
+        return {
+          commit: output.commit.slice(),
+          welcome: output.welcome.byteLength > 0 ? output.welcome.slice() : null,
+          ratchetTree: output.ratchetTree.slice(),
+          epoch: safeUnsignedInteger(output.epoch),
+        }
+      } finally {
+        output.free()
+      }
+    })
+  }
+
+  /** Merge the staged Commit once the server finalized exactly this epoch. */
+  async confirmPendingCommit(
+    command: ConfirmMlsCommitCommand,
+  ): Promise<MlsConversationStateResult> {
+    if (
+      !UUID_PATTERN.test(command.conversationId)
+      || !Number.isSafeInteger(command.epoch)
+      || command.epoch <= 0
+    ) throw new DeviceCryptoError('invalid-request')
+    return await this.mutateAndCheckpoint(active => {
+      const epoch = safeUnsignedInteger(stagedCommitOperation(() => active.confirmPendingCommit(
+        command.conversationId,
+        BigInt(command.epoch),
+      )))
+      if (epoch !== command.epoch) throw new DeviceCryptoError('operation-failed')
+      return { epoch }
+    })
+  }
+
+  /**
+   * Drop a staged Commit that the server superseded. A staged initial group is
+   * removed entirely so a later Welcome from another coordinator can be joined.
+   */
+  async discardPendingCommit(
+    command: DiscardMlsCommitCommand,
+  ): Promise<DiscardMlsCommitResult> {
+    if (!UUID_PATTERN.test(command.conversationId)) {
+      throw new DeviceCryptoError('invalid-request')
+    }
+    return await this.mutateAndCheckpoint(active => {
+      stagedCommitOperation(() => active.discardPendingCommit(command.conversationId))
+      const state = active.inspectConversation(command.conversationId)
+      if (!state) return { discarded: true as const, epoch: null }
+      try {
+        return { discarded: true as const, epoch: safeUnsignedInteger(state.epoch) }
+      } finally {
+        state.free()
       }
     })
   }
@@ -295,6 +418,7 @@ export class DeviceCryptoRuntime {
     }))
   }
 
+  /** Merge-before-finalize fixture variant; see `bootstrapConversation`. */
   async updateConversation(
     command: UpdateMlsConversationCommand,
   ): Promise<UpdateMlsConversationResult> {
@@ -689,6 +813,25 @@ export class DeviceCryptoRuntime {
       // Preserve the original operation error. Leaving the runtime inactive
       // is safer than accepting an unverified or unavailable checkpoint.
     }
+  }
+}
+
+// Fixed staged-Commit error messages from the OpenMLS WASM boundary. They
+// describe a lifecycle conflict, not a corrupt or unavailable runtime.
+const STAGED_COMMIT_CONFLICTS = new Set([
+  'MLS group already has a pending commit',
+  'MLS pending commit is not available',
+  'MLS group already exists',
+])
+
+function stagedCommitOperation<T>(operation: () => T): T {
+  try {
+    return operation()
+  } catch (error) {
+    if (error instanceof Error && STAGED_COMMIT_CONFLICTS.has(error.message)) {
+      throw new DeviceCryptoError('conflict')
+    }
+    throw error
   }
 }
 

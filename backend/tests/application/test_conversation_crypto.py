@@ -14,6 +14,7 @@ from messenger.application.conversation_crypto.begin import (
     BeginConversationCrypto,
     BeginConversationCryptoCommand,
 )
+from messenger.application.conversation_crypto.dto import ConversationCryptoResult
 from messenger.application.conversation_crypto.finalize import (
     DeviceWelcomeInput,
     FinalizeConversationCrypto,
@@ -27,7 +28,13 @@ from messenger.application.conversation_crypto.list_updates import (
     ListConversationCryptoUpdates,
     ListConversationCryptoUpdatesQuery,
 )
-from messenger.application.errors import ConversationCryptoConflictError
+from messenger.application.conversation_crypto.policy import ConversationCryptoPolicy
+from messenger.application.errors import (
+    ConversationCryptoConflictError,
+    ConversationCryptoNotFoundError,
+    ConversationNotFoundError,
+    OwnedDeviceNotFoundError,
+)
 from messenger.application.sync import SyncEventType, SyncPolicy
 from messenger.domain.entities import (
     Conversation,
@@ -57,6 +64,12 @@ ALICE_REPLACEMENT_ID = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3")
 BOB_REPLACEMENT_ID = UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3")
 CONVERSATION_ID = UUID("cccccccc-cccc-4ccc-8ccc-cccccccccccc")
 BOOTSTRAP_REQUEST_ID = UUID("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+ROTATION_REQUEST_ID = UUID("dddddddd-0000-4000-8000-000000000002")
+TAKEOVER_REQUEST_ID = UUID("dddddddd-0000-4000-8000-000000000003")
+OUTSIDER_ID = UUID("33333333-3333-4333-8333-333333333333")
+OUTSIDER_DEVICE_ID = UUID("cccccccc-0000-4000-8000-000000000001")
+PENDING_TAKEOVER_AFTER = timedelta(seconds=120)
+ROTATION_STARTED_AT = NOW + timedelta(seconds=3)
 
 
 def crypto_identity(user_id: UUID, device_id: UUID, marker: int) -> DeviceCryptoIdentity:
@@ -137,6 +150,7 @@ def begin_crypto(
         clock=FixedClock(now),
         sync_policy=SyncPolicy(),
         realtime_notifier=notifier or RecordingRealtimeNotifier(),
+        policy=ConversationCryptoPolicy(pending_takeover_after=PENDING_TAKEOVER_AFTER),
     )
 
 
@@ -763,3 +777,247 @@ async def test_full_roster_recovery_never_claims_coordinator_own_key_package() -
         state.device_key_packages[replacement_packages[ALICE_REPLACEMENT_ID].id].is_claimed is False
     )
     assert state.device_key_packages[replacement_packages[BOB_REPLACEMENT_ID].id].is_claimed is True
+
+
+async def ready_with_pending_rotation(
+    state: IdentityState,
+    factory: FakeConversationCryptoUnitOfWorkFactory,
+    *,
+    acknowledged: tuple[tuple[UUID, UUID], ...],
+    new_device_packages: int = 2,
+) -> ConversationCryptoResult:
+    """READY generation 1, then Alice phone reserves generation 2 for Bob laptop."""
+    first = (await begin_crypto(factory, NOW).execute(begin_command())).generation
+    await finalize_crypto(factory, NOW + timedelta(seconds=1)).execute(
+        FinalizeConversationCryptoCommand(
+            user_id=ALICE_ID,
+            device_id=ALICE_PHONE_ID,
+            conversation_id=CONVERSATION_ID,
+            generation_id=first.id,
+            epoch=1,
+            commit_message=b"initial-commit",
+            ratchet_tree=b"initial-tree",
+            welcomes=(
+                DeviceWelcomeInput(ALICE_LAPTOP_ID, b"welcome-alice-laptop"),
+                DeviceWelcomeInput(BOB_PHONE_ID, b"welcome-bob-phone"),
+            ),
+        )
+    )
+    acknowledge = AcknowledgeConversationCryptoWelcome(
+        unit_of_work=factory, clock=FixedClock(NOW + timedelta(seconds=2))
+    )
+    for user_id, device_id in acknowledged:
+        await acknowledge.execute(
+            AcknowledgeConversationCryptoWelcomeCommand(
+                user_id, device_id, CONVERSATION_ID, first.id
+            )
+        )
+    state.devices[BOB_LAPTOP_ID] = Device.create(
+        user_id=BOB_ID, name="Bob laptop", now=NOW, device_id=BOB_LAPTOP_ID
+    )
+    state.device_crypto_identities[BOB_LAPTOP_ID] = crypto_identity(BOB_ID, BOB_LAPTOP_ID, 10)
+    for index in range(new_device_packages):
+        package = DeviceKeyPackage.create(
+            user_id=BOB_ID,
+            device_id=BOB_LAPTOP_ID,
+            key_package=f"bob-laptop-package-{index}".encode(),
+            now=NOW,
+        )
+        state.device_key_packages[package.id] = package
+    pending = await begin_crypto(factory, ROTATION_STARTED_AT).execute(
+        replace(begin_command(), bootstrap_request_id=ROTATION_REQUEST_ID)
+    )
+    assert pending.generation.status is ConversationCryptoStatus.PENDING
+    assert pending.generation.coordinator_device_id == ALICE_PHONE_ID
+    assert pending.generation.generation_number == 2
+    return pending
+
+
+def bob_phone_takeover_command() -> BeginConversationCryptoCommand:
+    return BeginConversationCryptoCommand(
+        user_id=BOB_ID,
+        device_id=BOB_PHONE_ID,
+        conversation_id=CONVERSATION_ID,
+        bootstrap_request_id=TAKEOVER_REQUEST_ID,
+    )
+
+
+async def test_confirmed_leaf_takes_over_stale_pending_generation_only_after_interval() -> None:
+    state = bootstrap_state()
+    factory = FakeConversationCryptoUnitOfWorkFactory(state)
+    pending = await ready_with_pending_rotation(
+        state, factory, acknowledged=((BOB_ID, BOB_PHONE_ID),)
+    )
+
+    early = await begin_crypto(
+        factory, ROTATION_STARTED_AT + PENDING_TAKEOVER_AFTER - timedelta(seconds=1)
+    ).execute(bob_phone_takeover_command())
+    assert early.generation.id == pending.generation.id
+    assert len(state.conversation_crypto_generations) == 2
+
+    takeover_at = ROTATION_STARTED_AT + PENDING_TAKEOVER_AFTER
+    events_before = len(state.sync_events)
+    notifier = RecordingRealtimeNotifier()
+    taken = await begin_crypto(factory, takeover_at, notifier).execute(bob_phone_takeover_command())
+
+    assert taken.generation.id != pending.generation.id
+    assert taken.generation.generation_number == 3
+    assert taken.generation.status is ConversationCryptoStatus.PENDING
+    assert taken.generation.coordinator_device_id == BOB_PHONE_ID
+    assert state.conversation_crypto_generations[pending.generation.id].is_current is False
+    by_device = {item.device_id: item for item in taken.required_devices}
+    assert set(by_device) == {item.device_id for item in pending.required_devices}
+    assert by_device[BOB_PHONE_ID].is_coordinator is True
+    assert by_device[BOB_PHONE_ID].key_package is None
+    assert by_device[ALICE_PHONE_ID].key_package is None
+    assert by_device[ALICE_LAPTOP_ID].key_package is None
+    new_package = by_device[BOB_LAPTOP_ID].key_package_ref
+    old_package = next(
+        item.key_package_ref for item in pending.required_devices if item.device_id == BOB_LAPTOP_ID
+    )
+    assert new_package is not None and old_package is not None and new_package != old_package
+
+    takeover_events = state.sync_events[events_before:]
+    assert {item.user_id for item in takeover_events} == {ALICE_ID, BOB_ID}
+    assert all(
+        item.event_type is SyncEventType.CONVERSATION_UPDATED
+        and item.conversation_id == CONVERSATION_ID
+        for item in takeover_events
+    )
+    assert {item.user_id for item in notifier.notifications} == {ALICE_ID, BOB_ID}
+
+    retried = await begin_crypto(factory, takeover_at + timedelta(seconds=1)).execute(
+        bob_phone_takeover_command()
+    )
+    assert retried == taken
+
+    with pytest.raises(ConversationCryptoNotFoundError):
+        await finalize_crypto(factory, takeover_at + timedelta(seconds=2)).execute(
+            FinalizeConversationCryptoCommand(
+                user_id=ALICE_ID,
+                device_id=ALICE_PHONE_ID,
+                conversation_id=CONVERSATION_ID,
+                generation_id=pending.generation.id,
+                epoch=2,
+                commit_message=b"late-commit",
+                ratchet_tree=b"late-tree",
+                welcomes=(DeviceWelcomeInput(BOB_LAPTOP_ID, b"late-welcome"),),
+            )
+        )
+    delayed_retry = await begin_crypto(factory, takeover_at + timedelta(seconds=3)).execute(
+        replace(begin_command(), bootstrap_request_id=ROTATION_REQUEST_ID)
+    )
+    assert delayed_retry.generation.id == taken.generation.id
+    assert len(state.conversation_crypto_generations) == 3
+
+
+async def test_takeover_without_fresh_package_blocks_and_wakes_superseded_coordinator() -> None:
+    state = bootstrap_state()
+    factory = FakeConversationCryptoUnitOfWorkFactory(state)
+    pending = await ready_with_pending_rotation(
+        state,
+        factory,
+        acknowledged=((BOB_ID, BOB_PHONE_ID),),
+        new_device_packages=1,
+    )
+    events_before = len(state.sync_events)
+
+    taken = await begin_crypto(factory, ROTATION_STARTED_AT + PENDING_TAKEOVER_AFTER).execute(
+        bob_phone_takeover_command()
+    )
+
+    assert taken.generation.id != pending.generation.id
+    assert taken.generation.status is ConversationCryptoStatus.BLOCKED
+    assert taken.generation.block_reason is ConversationCryptoBlockReason.MISSING_KEY_PACKAGE
+    assert {item.user_id for item in state.sync_events[events_before:]} == {ALICE_ID}
+
+
+async def test_unconfirmed_new_revoked_or_outside_devices_cannot_take_over() -> None:
+    state = bootstrap_state()
+    factory = FakeConversationCryptoUnitOfWorkFactory(state)
+    pending = await ready_with_pending_rotation(
+        state, factory, acknowledged=((ALICE_ID, ALICE_LAPTOP_ID),)
+    )
+    late = ROTATION_STARTED_AT + PENDING_TAKEOVER_AFTER * 5
+    begin = begin_crypto(factory, late)
+
+    # Bob phone never acknowledged its Welcome from generation 1.
+    unconfirmed = await begin.execute(bob_phone_takeover_command())
+    assert unconfirmed.generation.id == pending.generation.id
+    # Bob laptop is the newly enrolled target and has no previous READY state.
+    enrolling = await begin.execute(
+        BeginConversationCryptoCommand(
+            user_id=BOB_ID,
+            device_id=BOB_LAPTOP_ID,
+            conversation_id=CONVERSATION_ID,
+            bootstrap_request_id=TAKEOVER_REQUEST_ID,
+        )
+    )
+    assert enrolling.generation.id == pending.generation.id
+
+    state.devices[OUTSIDER_DEVICE_ID] = Device.create(
+        user_id=OUTSIDER_ID, name="Outsider", now=NOW, device_id=OUTSIDER_DEVICE_ID
+    )
+    state.device_crypto_identities[OUTSIDER_DEVICE_ID] = crypto_identity(
+        OUTSIDER_ID, OUTSIDER_DEVICE_ID, 20
+    )
+    with pytest.raises(ConversationNotFoundError):
+        await begin.execute(
+            BeginConversationCryptoCommand(
+                user_id=OUTSIDER_ID,
+                device_id=OUTSIDER_DEVICE_ID,
+                conversation_id=CONVERSATION_ID,
+                bootstrap_request_id=TAKEOVER_REQUEST_ID,
+            )
+        )
+
+    state.devices[ALICE_LAPTOP_ID] = state.devices[ALICE_LAPTOP_ID].revoke(late)
+    with pytest.raises(OwnedDeviceNotFoundError):
+        await begin.execute(
+            BeginConversationCryptoCommand(
+                user_id=ALICE_ID,
+                device_id=ALICE_LAPTOP_ID,
+                conversation_id=CONVERSATION_ID,
+                bootstrap_request_id=TAKEOVER_REQUEST_ID,
+            )
+        )
+
+    assert state.conversation_crypto_generations[pending.generation.id].is_current is True
+    assert len(state.conversation_crypto_generations) == 2
+
+
+async def test_roster_change_still_supersedes_pending_generation_before_interval() -> None:
+    state = bootstrap_state()
+    factory = FakeConversationCryptoUnitOfWorkFactory(state)
+    pending = await ready_with_pending_rotation(
+        state, factory, acknowledged=((ALICE_ID, ALICE_LAPTOP_ID),)
+    )
+    changed_at = ROTATION_STARTED_AT + timedelta(seconds=10)
+    state.devices[ALICE_REPLACEMENT_ID] = Device.create(
+        user_id=ALICE_ID, name="Alice tablet", now=changed_at, device_id=ALICE_REPLACEMENT_ID
+    )
+    state.device_crypto_identities[ALICE_REPLACEMENT_ID] = crypto_identity(
+        ALICE_ID, ALICE_REPLACEMENT_ID, 30
+    )
+    package = DeviceKeyPackage.create(
+        user_id=ALICE_ID,
+        device_id=ALICE_REPLACEMENT_ID,
+        key_package=b"alice-tablet-package",
+        now=changed_at,
+    )
+    state.device_key_packages[package.id] = package
+
+    changed = await begin_crypto(factory, changed_at).execute(
+        BeginConversationCryptoCommand(
+            user_id=ALICE_ID,
+            device_id=ALICE_LAPTOP_ID,
+            conversation_id=CONVERSATION_ID,
+            bootstrap_request_id=TAKEOVER_REQUEST_ID,
+        )
+    )
+
+    assert changed.generation.id != pending.generation.id
+    assert changed.generation.coordinator_device_id == ALICE_LAPTOP_ID
+    assert changed.generation.status is ConversationCryptoStatus.PENDING
+    assert ALICE_REPLACEMENT_ID in {item.device_id for item in changed.required_devices}
+    assert state.conversation_crypto_generations[pending.generation.id].is_current is False

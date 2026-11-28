@@ -1,6 +1,18 @@
 import type { Clock } from '../ports/clock'
 import type { MessageOutbox } from '../ports/message-outbox'
 import type { OutboxMessage } from '../../domain/messaging/outbox'
+import { canRefreshCrypto } from './outbox-crypto-refresh-policy'
+
+/**
+ * A crypto-stale terminal failure, or a legacy MLS conflict recorded before
+ * the client could distinguish stale generations, must be re-encrypted:
+ * resending the old ciphertext is rejected forever.
+ */
+function requiresCryptoRefresh(message: OutboxMessage): boolean {
+  return message.failureCode === 'conflict'
+    && canRefreshCrypto(message)
+    && (message.cryptoRefreshRequired === true || message.cryptoRefreshCount === undefined)
+}
 
 export class RetryOutboxMessage {
   constructor(
@@ -20,6 +32,9 @@ export class RetryOutboxMessage {
     if (!current || current.status !== 'failed') return current
     const pending: OutboxMessage = {
       ...current,
+      ...(requiresCryptoRefresh(current)
+        ? { cryptoRefreshRequired: true as const, cryptoRefreshCount: 0 }
+        : {}),
       status: 'pending',
       updatedAt: new Date(this.clock.nowMilliseconds()).toISOString(),
       nextAttemptAt: null,

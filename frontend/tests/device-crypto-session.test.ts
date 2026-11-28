@@ -85,10 +85,16 @@ describe('shared authenticated device crypto session', () => {
       validateKeyPackage: vi.fn(async () => ({ validated: true as const })),
       generateKeyPackages: vi.fn(),
       inspectConversation: vi.fn(async () => ({ epoch: null, deviceIds: [], revision: 2 })),
-      bootstrapConversation: vi.fn(),
+      stageInitialConversation: vi.fn(),
+      stageConversationUpdate: vi.fn(),
+      confirmPendingCommit: vi.fn(),
+      discardPendingCommit: vi.fn(async () => ({
+        discarded: true as const,
+        epoch: 1,
+        revision: 3,
+      })),
       joinConversation,
       rejoinConversation: vi.fn(),
-      updateConversation: vi.fn(),
       applyCommit: vi.fn(),
       protectMessage: vi.fn(),
       unprotectMessage: vi.fn(),
@@ -119,6 +125,11 @@ describe('shared authenticated device crypto session', () => {
     await session.reconcileConversation(conversationId)
     expect(begin).toHaveBeenCalledTimes(2)
     expect(joinConversation).toHaveBeenCalledTimes(1)
+
+    // Dropping a staged Commit invalidates the cached READY binding.
+    await session.discardPendingCommit({ conversationId })
+    await session.reconcileConversation(conversationId)
+    expect(begin).toHaveBeenCalledTimes(3)
     await session.dispose()
   })
 })

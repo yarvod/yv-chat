@@ -40,6 +40,7 @@ from messenger.application.calls import VoiceCallCoordinator
 from messenger.application.conversation_crypto import (
     AcknowledgeConversationCryptoWelcome,
     BeginConversationCrypto,
+    ConversationCryptoPolicy,
     FinalizeConversationCrypto,
     GetCurrentConversationCrypto,
     ListConversationCryptoUpdates,
@@ -266,6 +267,10 @@ class HttpTestProvider(Provider):
     @provide(scope=Scope.APP)
     def sync_policy(self) -> SyncPolicy:
         return SyncPolicy()
+
+    @provide(scope=Scope.APP)
+    def conversation_crypto_policy(self) -> ConversationCryptoPolicy:
+        return ConversationCryptoPolicy()
 
     @provide(scope=Scope.APP)
     def message_retention_policy(self) -> MessageRetentionPolicy:

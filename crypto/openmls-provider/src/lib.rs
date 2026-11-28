@@ -518,6 +518,65 @@ impl DeviceBootstrap {
             .map_err(|error| JsError::new(error.to_string().as_str()))
     }
 
+    /// Create the group and stage, but do not merge, its first Commit.
+    ///
+    /// `epoch`, `welcome` and `ratchetTree` describe the state after
+    /// `confirmPendingCommit`; the local group stays at epoch 0 until then.
+    #[wasm_bindgen(js_name = stageInitialMembers)]
+    pub fn wasm_stage_initial_members(
+        &mut self,
+        conversation_id: &str,
+        serialized_key_packages: Array,
+    ) -> Result<ConversationBootstrapOutput, JsError> {
+        let packages = wasm_key_packages(serialized_key_packages)?;
+        self.stage_initial_members(conversation_id, &packages)
+            .map(|output| ConversationBootstrapOutput {
+                commit: output.commit,
+                welcome: output.welcome,
+                ratchet_tree: output.ratchet_tree,
+                epoch: output.epoch,
+            })
+            .map_err(|error| JsError::new(error.to_string().as_str()))
+    }
+
+    /// Stage, but do not merge, a roster Commit for an existing group.
+    #[wasm_bindgen(js_name = stageMembersUpdate)]
+    pub fn wasm_stage_members_update(
+        &mut self,
+        conversation_id: &str,
+        desired_device_ids: Array,
+        serialized_key_packages: Array,
+    ) -> Result<ConversationBootstrapOutput, JsError> {
+        let desired = wasm_device_roster(desired_device_ids)?;
+        let packages = wasm_key_packages(serialized_key_packages)?;
+        self.stage_members_update(conversation_id, &desired, &packages)
+            .map(|output| ConversationBootstrapOutput {
+                commit: output.commit,
+                welcome: output.welcome,
+                ratchet_tree: output.ratchet_tree,
+                epoch: output.epoch,
+            })
+            .map_err(|error| JsError::new(error.to_string().as_str()))
+    }
+
+    /// Merge the own staged Commit after the delivery service accepted it.
+    #[wasm_bindgen(js_name = confirmPendingCommit)]
+    pub fn wasm_confirm_pending_commit(
+        &mut self,
+        conversation_id: &str,
+        expected_epoch: u64,
+    ) -> Result<u64, JsError> {
+        self.confirm_pending_commit(conversation_id, expected_epoch)
+            .map_err(|error| JsError::new(error.to_string().as_str()))
+    }
+
+    /// Drop the own staged Commit after the delivery service superseded it.
+    #[wasm_bindgen(js_name = discardPendingCommit)]
+    pub fn wasm_discard_pending_commit(&mut self, conversation_id: &str) -> Result<(), JsError> {
+        self.discard_pending_commit(conversation_id)
+            .map_err(|error| JsError::new(error.to_string().as_str()))
+    }
+
     #[wasm_bindgen(js_name = applyCommitAndMerge)]
     pub fn wasm_apply_commit_and_merge(
         &mut self,
@@ -684,6 +743,31 @@ impl DeviceBootstrap {
         )
         .map_err(|error| JsError::new(error.to_string().as_str()))
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn wasm_key_packages(values: Array) -> Result<Vec<Vec<u8>>, JsError> {
+    values
+        .iter()
+        .map(|value| {
+            if !value.is_instance_of::<Uint8Array>() {
+                return Err(JsError::new("invalid MLS key package"));
+            }
+            Ok(Uint8Array::new(&value).to_vec())
+        })
+        .collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn wasm_device_roster(values: Array) -> Result<Vec<String>, JsError> {
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_string()
+                .ok_or_else(|| JsError::new("invalid MLS device roster"))
+        })
+        .collect()
 }
 
 #[cfg(target_arch = "wasm32")]

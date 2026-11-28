@@ -19,6 +19,10 @@ function moduleFixture(initialize: () => Promise<unknown>): OpenMlsModule {
     generateKeyPackages: vi.fn(),
     addMembersAndMerge: vi.fn(),
     updateMembersAndMerge: vi.fn(),
+    stageInitialMembers: vi.fn(),
+    stageMembersUpdate: vi.fn(),
+    confirmPendingCommit: vi.fn(),
+    discardPendingCommit: vi.fn(),
     applyCommitAndMerge: vi.fn(),
     joinConversation: vi.fn(),
     rejoinConversation: vi.fn(),
@@ -47,6 +51,17 @@ describe('versioned OpenMLS module loader', () => {
     await expect(loadOpenMlsModule(async () => moduleFixture(async () => {
       throw new Error('private init error')
     }))).rejects.toMatchObject({ code: 'runtime-init-failed' })
+  })
+
+  it('rejects an earlier binding that can only merge Commits before finalization', async () => {
+    const earlier = moduleFixture(vi.fn(async () => undefined))
+    const prototype = earlier.DeviceBootstrap.prototype as unknown as Record<string, unknown>
+    delete prototype.stageInitialMembers
+    delete prototype.stageMembersUpdate
+    delete prototype.confirmPendingCommit
+    delete prototype.discardPendingCommit
+    await expect(loadOpenMlsModule(async () => earlier))
+      .rejects.toMatchObject({ code: 'runtime-invalid-module' })
   })
 
   it('returns only a fully initialized expected binding', async () => {

@@ -831,6 +831,65 @@ describe('messenger orchestration', () => {
       .toBeLessThan(order.indexOf('reconcile:direct-inactive'))
   })
 
+  it('applies durable crypto invalidation before delivering queued messages', async () => {
+    const direct = { ...conversation, conversationType: 'direct' as const, title: null }
+    vi.mocked(gateway.listConversations).mockResolvedValue([direct])
+    vi.mocked(gateway.listMessages).mockReset().mockResolvedValue([])
+    vi.mocked(gateway.listSync).mockReset()
+      .mockResolvedValueOnce({
+        events: [], nextCursor: 4, streamCursor: 4, hasMore: false, resetRequired: false,
+      })
+      .mockResolvedValueOnce({
+        events: [{
+          eventId: 'event-5', cursor: 5, eventType: 'conversation_updated',
+          conversationId: 'conversation-1', messageId: null,
+          actorUserId: null, readSequence: null, createdAt: '2026-08-11T12:00:01Z',
+          deliverySequence: null,
+        }],
+        nextCursor: 5, streamCursor: 5, hasMore: false, resetRequired: false,
+      })
+    const reconcileConversationCrypto = vi.fn().mockResolvedValue({
+      status: 'ready' as const,
+      generationId: 'generation-2',
+      generationNumber: 2,
+      blockReason: null,
+      epoch: 2,
+    })
+    const invalidateConversationCrypto = vi.fn()
+    const messenger = useMessenger('alice-id', 'device-alice', vi.fn(), {
+      ...messengerDependencies(),
+      reconcileConversationCrypto,
+      invalidateConversationCrypto,
+    })
+    await messenger.load()
+    await messageOutbox.enqueue({
+      ownerUserId: 'alice-id',
+      senderDeviceId: 'device-alice',
+      clientMessageId: 'client-generated-id',
+      conversationId: 'conversation-1',
+      protocolVersion: 1,
+      ciphertextBase64: 'aGk=',
+      localPlaintext: 'hi',
+      cryptoGenerationId: null,
+      cryptoEpoch: null,
+      status: 'pending',
+      attemptCount: 0,
+      createdAt: '2026-08-11T12:00:00Z',
+      updatedAt: '2026-08-11T12:00:00Z',
+      nextAttemptAt: null,
+      failureCode: null,
+    })
+    reconcileConversationCrypto.mockClear()
+
+    await messenger.poll()
+
+    expect(gateway.sendMessage).toHaveBeenCalledOnce()
+    const sendOrder = vi.mocked(gateway.sendMessage).mock.invocationCallOrder[0]!
+    expect(vi.mocked(gateway.listSync).mock.invocationCallOrder[1]!).toBeLessThan(sendOrder)
+    expect(invalidateConversationCrypto.mock.invocationCallOrder[0]!).toBeLessThan(sendOrder)
+    expect(reconcileConversationCrypto.mock.invocationCallOrder[0]!).toBeLessThan(sendOrder)
+  })
+
   it('reconciles an inactive direct after its durable roster-change event', async () => {
     const directs = [
       { ...conversation, conversationId: 'direct-active', conversationType: 'direct' as const, title: null },

@@ -188,12 +188,12 @@ describe('device crypto Worker protocol', () => {
       epoch: 1,
       revision: 2,
     }
-    const bootstrapping = client.bootstrapConversation({
+    const bootstrapping = client.stageInitialConversation({
       conversationId,
       keyPackages: [identity.keyPackage],
     })
     expect(parseWorkerRequest(worker.messages[0])).toMatchObject({
-      type: 'mls-bootstrap',
+      type: 'mls-stage-initial',
       command: { conversationId },
     })
     worker.reply(successResponse(firstRequestId, bootstrapResult))
@@ -236,6 +236,92 @@ describe('device crypto Worker protocol', () => {
     expect(parseWorkerResponse(successResponse(firstRequestId, {
       ...protectedResult,
       plaintext: new Uint8Array([9]),
+    }))).toBeNull()
+  })
+
+  it('stages, confirms and discards Commits through closed envelopes only', async () => {
+    const worker = new MockWorker()
+    const client = new CryptoWorkerClient(
+      () => worker as unknown as Worker,
+      1_000,
+      requestIds(firstRequestId, secondRequestId, thirdRequestId, fourthRequestId),
+    )
+    const staging = client.stageConversationUpdate({
+      conversationId,
+      desiredDeviceIds: [deviceId],
+      keyPackages: [],
+    })
+    expect(parseWorkerRequest(worker.messages[0])).toMatchObject({
+      type: 'mls-stage-update',
+      command: { conversationId, desiredDeviceIds: [deviceId] },
+    })
+    const staged = {
+      commit: new Uint8Array([1]),
+      welcome: null,
+      ratchetTree: new Uint8Array([3]),
+      epoch: 5,
+      revision: 9,
+    }
+    worker.reply(successResponse(firstRequestId, staged))
+    await expect(staging).resolves.toEqual(staged)
+
+    const confirming = client.confirmPendingCommit({ conversationId, epoch: 5 })
+    expect(parseWorkerRequest(worker.messages[1])).toMatchObject({
+      type: 'mls-confirm-commit',
+      command: { conversationId, epoch: 5 },
+    })
+    worker.reply(successResponse(secondRequestId, { epoch: 5, revision: 10 }))
+    await expect(confirming).resolves.toEqual({ epoch: 5, revision: 10 })
+
+    const discarding = client.discardPendingCommit({ conversationId })
+    expect(parseWorkerRequest(worker.messages[2])).toMatchObject({
+      type: 'mls-discard-commit',
+      command: { conversationId },
+    })
+    worker.reply(successResponse(thirdRequestId, { discarded: true, epoch: null, revision: 11 }))
+    await expect(discarding).resolves.toEqual({ discarded: true, epoch: null, revision: 11 })
+
+    // A confirm result for another epoch is a protocol violation, not a merge.
+    const mismatched = client.confirmPendingCommit({ conversationId, epoch: 6 })
+    worker.reply(successResponse(fourthRequestId, { epoch: 5, revision: 12 }))
+    await expect(mismatched).rejects.toMatchObject({ code: 'worker-protocol' })
+
+    for (const type of ['mls-bootstrap', 'mls-update']) {
+      expect(parseWorkerRequest({
+        version: 2,
+        requestId: firstRequestId,
+        type,
+        command: { conversationId, keyPackages: [identity.keyPackage] },
+      })).toBeNull()
+    }
+    expect(parseWorkerRequest({
+      version: 2,
+      requestId: firstRequestId,
+      type: 'mls-confirm-commit',
+      command: { conversationId, epoch: 0 },
+    })).toBeNull()
+    expect(parseWorkerRequest({
+      version: 2,
+      requestId: firstRequestId,
+      type: 'mls-confirm-commit',
+      command: { conversationId, epoch: 2, commit: new Uint8Array([1]) },
+    })).toBeNull()
+    expect(parseWorkerRequest({
+      version: 2,
+      requestId: firstRequestId,
+      type: 'mls-discard-commit',
+      command: { conversationId, epoch: 1 },
+    })).toBeNull()
+    expect(parseWorkerResponse(successResponse(firstRequestId, {
+      discarded: false,
+      epoch: 1,
+      revision: 2,
+    }))).toBeNull()
+    expect(parseWorkerResponse(successResponse(firstRequestId, {
+      discarded: true,
+      epoch: 1,
+      revision: 2,
+      pendingCommit: new Uint8Array([1]),
     }))).toBeNull()
   })
 

@@ -14,6 +14,14 @@ export interface OutboxMessage {
   cryptoGenerationId: string | null
   cryptoEpoch: number | null
   attachmentIds?: readonly string[]
+  /**
+   * The server rejected the stored MLS v2 ciphertext because its generation is
+   * no longer current. The sealed `localPlaintext` must be re-encrypted with the
+   * same client message ID before the next delivery attempt.
+   */
+  cryptoRefreshRequired?: true
+  /** Bounded count of stale-generation deferrals; reset only by manual retry. */
+  cryptoRefreshCount?: number
   status: OutboxMessageStatus
   attemptCount: number
   createdAt: string

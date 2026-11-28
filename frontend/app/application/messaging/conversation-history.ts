@@ -1,5 +1,7 @@
 import type { ArchivedMessage, MessageArchive } from '../ports/message-archive'
 import type { MessagingGateway } from '../ports/messaging-gateway'
+import type { RetentionDrainCursor } from '../ports/retention-drain-cursor'
+import { ConversationDecryptLock } from './conversation-decrypt-lock'
 import type { OpaqueMessage } from '../../domain/messaging/models'
 import type { ProtocolMessageProtection } from './message-protection'
 import { prepareTimelineMessage, type TimelineMessage } from './timeline-message'
@@ -18,6 +20,7 @@ const MAX_SEARCH_MESSAGES = 2_000
 const MAX_SEARCH_RESULTS = 100
 const MAX_MEDIA_INDEX_MESSAGES = 2_000
 const MAX_RETENTION_DRAIN_PAGES = 1_000
+const MAX_GAP_FILL_PAGES = 10
 
 export interface ConversationHistoryWindow {
   messages: TimelineMessage[]
@@ -26,6 +29,89 @@ export interface ConversationHistoryWindow {
 }
 
 type HistoryListener = (window: ConversationHistoryWindow) => void
+
+/**
+ * Runtime-wide coordination shared by every history instance of one device
+ * scope: the messenger's own history and the epoch drainer used by layout-level
+ * reconciliation must serialize MLS processing and share drain progress.
+ */
+export interface ConversationHistoryCoordination {
+  readonly decryptLock?: ConversationDecryptLock
+  readonly drainCursor?: RetentionDrainCursor
+}
+
+type ArchiveProcessingState = 'processed' | 'decrypted' | 'failed'
+
+interface ArchiveProcessingOutcome {
+  readonly sequence: number
+  readonly epoch: number | null
+  readonly state: ArchiveProcessingState
+}
+
+class InMemoryRetentionDrainCursor implements RetentionDrainCursor {
+  private readonly values = new Map<string, number>()
+
+  load(storageScope: string, conversationId: string): number {
+    return this.values.get(`${storageScope}:${conversationId}`) ?? 0
+  }
+
+  save(storageScope: string, conversationId: string, processedThrough: number): void {
+    const key = `${storageScope}:${conversationId}`
+    this.values.set(key, Math.max(this.values.get(key) ?? 0, processedThrough))
+  }
+}
+
+function sameEnvelope(left: ArchivedMessage, right: ArchivedMessage): boolean {
+  return left.messageId === right.messageId
+    && left.clientMessageId === right.clientMessageId
+    && left.conversationId === right.conversationId
+    && left.senderUserId === right.senderUserId
+    && left.senderDeviceId === right.senderDeviceId
+    && left.protocolVersion === right.protocolVersion
+    && left.cryptoGenerationId === right.cryptoGenerationId
+    && left.cryptoEpoch === right.cryptoEpoch
+    && left.sequence === right.sequence
+    && left.createdAt === right.createdAt
+    && left.expiresAt === right.expiresAt
+    && left.ciphertextBase64 === right.ciphertextBase64
+    && left.deletionReason === right.deletionReason
+    && left.deletedAt === right.deletedAt
+}
+
+/**
+ * Largest sequence such that every outcome up to it no longer needs draining.
+ * A failed decrypt is skipped only when a later message of the same or a newer
+ * epoch was decrypted by this device's MLS state in the same pass: the local
+ * group was then already past that epoch, so the failure cannot heal (missing
+ * pre-enrollment or consumed keys). Other failures may be a future epoch or a
+ * transient Worker/storage problem and keep the cursor before them.
+ */
+function contiguousProcessedThrough(
+  start: number,
+  outcomes: readonly ArchiveProcessingOutcome[],
+): number {
+  const laterDecryptedEpoch: number[] = new Array<number>(outcomes.length + 1)
+  laterDecryptedEpoch[outcomes.length] = Number.NEGATIVE_INFINITY
+  for (let index = outcomes.length - 1; index >= 0; index -= 1) {
+    const outcome = outcomes[index]!
+    laterDecryptedEpoch[index] = Math.max(
+      laterDecryptedEpoch[index + 1]!,
+      outcome.state === 'decrypted' && outcome.epoch !== null
+        ? outcome.epoch
+        : Number.NEGATIVE_INFINITY,
+    )
+  }
+  let processedThrough = start
+  for (let index = 0; index < outcomes.length; index += 1) {
+    const outcome = outcomes[index]!
+    if (
+      outcome.state === 'failed'
+      && (outcome.epoch === null || laterDecryptedEpoch[index + 1]! < outcome.epoch)
+    ) break
+    processedThrough = outcome.sequence
+  }
+  return processedThrough
+}
 
 function sortMessages(messages: readonly TimelineMessage[]): TimelineMessage[] {
   return [...messages].sort((left, right) => left.sequence - right.sequence)
@@ -42,6 +128,8 @@ function mergeById(
 
 export class ConversationHistory {
   private archiveAvailable = true
+  private readonly decryptLock: ConversationDecryptLock
+  private readonly drainCursor: RetentionDrainCursor
 
   constructor(
     private readonly ownerUserId: string,
@@ -50,7 +138,11 @@ export class ConversationHistory {
     private readonly protection: ProtocolMessageProtection,
     private readonly directSecrets?: DirectAttachmentSecrets,
     private readonly legacyOwnerUserId?: string,
-  ) {}
+    coordination: ConversationHistoryCoordination = {},
+  ) {
+    this.decryptLock = coordination.decryptLock ?? new ConversationDecryptLock()
+    this.drainCursor = coordination.drainCursor ?? new InMemoryRetentionDrainCursor()
+  }
 
   get archiveStatus(): 'ready' | 'unavailable' {
     return this.archiveAvailable ? 'ready' : 'unavailable'
@@ -65,23 +157,37 @@ export class ConversationHistory {
    * its current epoch.  The forward endpoint is intentional: processing the
    * sender ratchet in authoritative sequence order avoids turning a backwards
    * history pagination request into artificial out-of-order delivery.
+   *
+   * The pass starts after the persisted contiguous drain cursor, skips records
+   * whose archived copy already has local content and rewrites only changed
+   * envelopes, so repeated epoch advances do not re-read the whole retention.
    */
   async cacheRetainedBeforeEpochAdvance(conversationId: string): Promise<void> {
-    let afterSequence = 0
-    for (let pageNumber = 0; pageNumber < MAX_RETENTION_DRAIN_PAGES; pageNumber += 1) {
-      const messages = await this.gateway.listMessages(conversationId, afterSequence)
-      if (messages.length === 0) return
-      const ordered = [...messages].sort((left, right) => left.sequence - right.sequence)
-      const nextSequence = ordered.at(-1)?.sequence ?? afterSequence
-      if (nextSequence <= afterSequence) {
-        throw new TypeError('message retention drain did not advance')
+    await this.decryptLock.run(conversationId, async () => {
+      const start = this.drainCursor.load(this.ownerUserId, conversationId)
+      const outcomes: ArchiveProcessingOutcome[] = []
+      try {
+        let afterSequence = start
+        for (let pageNumber = 0; pageNumber < MAX_RETENTION_DRAIN_PAGES; pageNumber += 1) {
+          const messages = await this.gateway.listMessages(conversationId, afterSequence)
+          if (messages.length === 0) return
+          const ordered = [...messages].sort((left, right) => left.sequence - right.sequence)
+          const nextSequence = ordered.at(-1)?.sequence ?? afterSequence
+          if (nextSequence <= afterSequence) {
+            throw new TypeError('message retention drain did not advance')
+          }
+          outcomes.push(...await this.processForArchive(conversationId, ordered))
+          if (messages.length < HISTORY_PAGE_SIZE) return
+          afterSequence = nextSequence
+        }
+        throw new TypeError('message retention drain exceeded its safety bound')
+      } finally {
+        const processedThrough = contiguousProcessedThrough(start, outcomes)
+        if (processedThrough > start) {
+          this.drainCursor.save(this.ownerUserId, conversationId, processedThrough)
+        }
       }
-      await this.persist(conversationId, ordered)
-      await this.prepare(ordered)
-      if (messages.length < HISTORY_PAGE_SIZE) return
-      afterSequence = nextSequence
-    }
-    throw new TypeError('message retention drain exceeded its safety bound')
+    })
   }
 
   async loadCachedLatest(conversationId: string): Promise<ConversationHistoryWindow | null> {
@@ -134,7 +240,12 @@ export class ConversationHistory {
       HISTORY_PAGE_SIZE,
     )
     await this.persist(conversationId, page.messages)
-    const authoritativePrepared = await this.prepare(page.messages, cachedPrepared)
+    const authoritativePrepared = await this.prepareAfterGap(
+      conversationId,
+      page.messages,
+      cachedPrepared,
+      cached.at(-1)?.sequence ?? 0,
+    )
     return {
       // A synchronized device may intentionally retain encrypted local history
       // beyond the server window. Reconciliation adds/replaces authoritative
@@ -250,7 +361,12 @@ export class ConversationHistory {
       await this.persist(conversationId, opaque)
       if (page.messages.some(message => message.sequence === sequence)) {
         return {
-          messages: this.latestWindow(await this.prepare(opaque, cachedPrepared)),
+          messages: this.latestWindow(await this.prepareAfterGap(
+            conversationId,
+            opaque,
+            cachedPrepared,
+            cachedAfter.at(-1)?.sequence ?? cachedBefore.at(-1)?.sequence ?? 0,
+          )),
           hasMore: page.hasMore,
           hasNewer: newer.length > ANCHOR_AFTER_LIMIT,
         }
@@ -274,6 +390,8 @@ export class ConversationHistory {
     conversationId: string,
     messageId: string,
   ): Promise<ConversationHistoryWindow> {
+    // Read the local tail before persisting the authoritative window.
+    const archivedThrough = await this.latestArchivedSequence(conversationId)
     const target = await this.gateway.getMessage(conversationId, messageId)
     const [before, newer] = await Promise.all([
       this.gateway.listMessageHistory(
@@ -290,7 +408,12 @@ export class ConversationHistory {
     ]
     await this.persist(conversationId, opaque)
     return {
-      messages: this.latestWindow(await this.prepare(opaque)),
+      messages: this.latestWindow(await this.prepareAfterGap(
+        conversationId,
+        opaque,
+        [],
+        archivedThrough,
+      )),
       hasMore: before.hasMore,
       hasNewer: newer.length > ANCHOR_AFTER_LIMIT,
     }
@@ -519,7 +642,155 @@ export class ConversationHistory {
     }
   }
 
+  /**
+   * Before decrypting an authoritative window, process unseen messages between
+   * the device's last locally known sequence and the window in sender order.
+   * Decrypting the window first would advance sender ratchets past the gap.
+   */
+  private async prepareAfterGap(
+    conversationId: string,
+    messages: readonly ArchivedMessage[],
+    reusable: readonly TimelineMessage[],
+    archivedThrough: number,
+  ): Promise<TimelineMessage[]> {
+    if (messages.length === 0) return []
+    return await this.decryptLock.run(conversationId, async () => {
+      const windowStart = Math.min(...messages.map(message => message.sequence))
+      const processedThrough = Math.max(
+        archivedThrough,
+        this.drainCursor.load(this.ownerUserId, conversationId),
+      )
+      if (processedThrough > 0 && windowStart > processedThrough + 1) {
+        await this.fillGapUnlocked(conversationId, processedThrough, windowStart)
+      }
+      return await this.prepareUnlocked(messages, reusable)
+    })
+  }
+
+  private async fillGapUnlocked(
+    conversationId: string,
+    processedThrough: number,
+    windowStart: number,
+  ): Promise<void> {
+    let afterSequence = processedThrough
+    try {
+      for (let pageNumber = 0; pageNumber < MAX_GAP_FILL_PAGES; pageNumber += 1) {
+        const messages = await this.gateway.listMessages(conversationId, afterSequence)
+        const gap = [...messages]
+          .filter(message => message.sequence > afterSequence && message.sequence < windowStart)
+          .sort((left, right) => left.sequence - right.sequence)
+        if (gap.length === 0) return
+        await this.processForArchive(conversationId, gap)
+        const nextSequence = gap.at(-1)!.sequence
+        if (messages.length < HISTORY_PAGE_SIZE || nextSequence >= windowStart - 1) return
+        afterSequence = nextSequence
+      }
+    } catch {
+      // The authoritative window stays usable; skipped gap messages are
+      // retried by the next drain or older-page load.
+    }
+  }
+
+  /**
+   * Decrypt in ascending order only what has no local content yet and persist
+   * new plaintext/changed envelopes. Archived local copies are trusted and not
+   * decrypted or rewritten again.
+   */
+  private async processForArchive(
+    conversationId: string,
+    ordered: readonly ArchivedMessage[],
+  ): Promise<ArchiveProcessingOutcome[]> {
+    const archivedById = await this.readArchivedRange(conversationId, ordered)
+    const outcomes: ArchiveProcessingOutcome[] = []
+    const changed: ArchivedMessage[] = []
+    for (const message of ordered) {
+      const archived = archivedById.get(message.messageId)
+      const envelopeChanged = archived === undefined || !sameEnvelope(archived, message)
+      if (
+        message.ciphertextBase64 === null
+        || message.protocolVersion !== 2
+        || archived?.localPlaintext !== undefined
+      ) {
+        outcomes.push({ sequence: message.sequence, epoch: message.cryptoEpoch, state: 'processed' })
+        if (envelopeChanged) changed.push(message)
+        continue
+      }
+      try {
+        const content = await this.protection.unprotectText(message.protocolVersion, {
+          conversationId: message.conversationId,
+          clientMessageId: message.clientMessageId,
+          ciphertextBase64: message.ciphertextBase64,
+        })
+        changed.push({ ...message, localPlaintext: content.plaintext })
+        outcomes.push({ sequence: message.sequence, epoch: message.cryptoEpoch, state: 'decrypted' })
+      } catch {
+        if (envelopeChanged) changed.push(message)
+        outcomes.push({ sequence: message.sequence, epoch: message.cryptoEpoch, state: 'failed' })
+      }
+    }
+    await this.persist(conversationId, changed)
+    return outcomes
+  }
+
+  private async readArchivedRange(
+    conversationId: string,
+    ordered: readonly ArchivedMessage[],
+  ): Promise<Map<string, ArchivedMessage>> {
+    const last = ordered.at(-1)?.sequence
+    if (last === undefined) return new Map()
+    try {
+      const archived = await this.archive.loadBefore(
+        this.ownerUserId,
+        conversationId,
+        last === Number.MAX_SAFE_INTEGER ? last : last + 1,
+        Math.min(HISTORY_PAGE_SIZE, Math.max(1, ordered.length)),
+      )
+      this.archiveAvailable = true
+      return new Map(archived.map(message => [message.messageId, message]))
+    } catch {
+      this.markArchiveUnavailable()
+      return new Map()
+    }
+  }
+
+  private async latestArchivedSequence(conversationId: string): Promise<number> {
+    try {
+      const latest = await this.archive.loadLatest(this.ownerUserId, conversationId, 1)
+      this.archiveAvailable = true
+      return latest.at(-1)?.sequence ?? 0
+    } catch {
+      this.markArchiveUnavailable()
+      return 0
+    }
+  }
+
   private async prepare(
+    messages: readonly ArchivedMessage[],
+    reusable: readonly TimelineMessage[] = [],
+  ): Promise<TimelineMessage[]> {
+    const conversationIds = [...new Set(messages.map(message => message.conversationId))]
+    if (conversationIds.length === 0) return []
+    if (conversationIds.length === 1) {
+      return await this.decryptLock.run(
+        conversationIds[0]!,
+        () => this.prepareUnlocked(messages, reusable),
+      )
+    }
+    const prepared = new Map<string, TimelineMessage>()
+    for (const conversationId of conversationIds) {
+      const group = messages.filter(message => message.conversationId === conversationId)
+      for (const item of await this.decryptLock.run(
+        conversationId,
+        () => this.prepareUnlocked(group, reusable),
+      )) prepared.set(item.messageId, item)
+    }
+    return messages.flatMap(message => {
+      const item = prepared.get(message.messageId)
+      return item ? [item] : []
+    })
+  }
+
+  private async prepareUnlocked(
     messages: readonly ArchivedMessage[],
     reusable: readonly TimelineMessage[] = [],
   ): Promise<TimelineMessage[]> {
@@ -543,6 +814,7 @@ export class ConversationHistory {
         continue
       }
       let recoverable = message
+      let decryptFailure: { error: unknown } | null = null
       if (message.ciphertextBase64 !== null && message.localPlaintext === undefined) {
         try {
           const content = await this.protection.unprotectText(message.protocolVersion, {
@@ -552,14 +824,16 @@ export class ConversationHistory {
           })
           recoverable = { ...message, localPlaintext: content.plaintext }
           recoveredForArchive.push(recoverable)
-        } catch {
+        } catch (error) {
           // Missing/deleted MLS sender keys remain an explicit unavailable gap.
+          decryptFailure = { error }
         }
       }
       prepared.push(await prepareTimelineMessage(
         recoverable,
         this.protection,
         this.directSecrets,
+        decryptFailure ? { decryptFailure: decryptFailure.error } : {},
       ))
     }
     if (recoveredForArchive.length > 0) {

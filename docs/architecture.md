@@ -1023,16 +1023,17 @@ Vue/application DTO. Fake IndexedDB + Node WebCrypto tests фиксируют tr
 metadata semantics. Physical Chromium и чистый Firefox подтверждены; Safari и
 storage-denial scenarios всё ещё release-gated.
 
-Repository хранит текущий generated package под immutable asset path `/crypto/v7/`:
+Repository хранит текущий generated package под immutable asset path `/crypto/v11/`:
 JS glue, TypeScript declaration и WASM производятся exact `Rust 1.91.0` /
 `wasm-bindgen 0.2.127`; CI пересобирает их и отклоняет tracked drift и private
 snapshot exports. Nuxt production build обязан выпустить отдельный module Worker
 chunk, скопировать WASM и включить оба versioned crypto assets и Worker в Workbox
 precache. Версия URL меняется вместе с несовместимой binding/schema revision, чтобы
 active service worker не смешивал новые JS bindings со старым WASM.
-Старые `/crypto/v1/`–`/crypto/v6/` временно остаются только rolling-compatibility
+Старые `/crypto/v1/`–`/crypto/v10/` временно остаются только rolling-compatibility
 assets для уже открытых Worker, не используются новым runtime и не входят в новый
-precache. Import,
+precache (`globIgnores`). v11 открывает sealed snapshots v8–v10 без изменения формата;
+старый v10 Worker на state с pending Commit fail-closed отклоняет mutations. Import,
 binding-shape, WASM init,
 Worker crash/protocol/timeout имеют разные bounded error codes без raw exception.
 
@@ -1161,7 +1162,13 @@ device identity. Поэтому новый и старый device не обяз�
 если offline все прежние leaves, ждёт только enrollment нового device.
 Клиент применяет предыдущий Welcome даже во время ожидания нового состава.
 Подтверждённое устройство может заменить оставшуюся от старой версии резервацию
-неподтверждённого координатора с новыми пакетами. На приёме Welcome v10 проверяет
+неподтверждённого координатора с новыми пакетами. Резервацию подтверждённого
+координатора, который не выполнил finalize за
+`CONVERSATION_CRYPTO_PENDING_TAKEOVER_SECONDS` (120 s по умолчанию, 30 s – 1 day),
+перехватывает подтверждённый лист последней READY generation с тем же составом:
+pending generation блокирует отправку всем участникам. Вытесненный координатор
+получает durable `conversation_updated`, его finalize получает not-current, а
+staged Commit отбрасывается на клиенте. На приёме Welcome v10 проверяет
 подписи и привязку дерева к группе, но допускает исторические листья с истёкшим
 сроком в дереве. На отправке нового Add проверка срока остаётся обязательной.
 
@@ -1183,8 +1190,17 @@ Ready retry обязан совпасть
 только текущему device из required snapshot, а `welcome-ack` идемпотентно отмечает
 доставку до expiry. Server не получает signer/init/group/application secrets,
 message plaintext или attachment key. Frontend typed gateway и
-`ReconcileConversationCrypto` соединяют coordination с Worker. Coordinator перед
-finalize шифрованно checkpoint-ит точные Commit/Welcome/tree bytes для crash retry;
+`ReconcileConversationCrypto` соединяют coordination с Worker. Coordinator только
+стадирует Commit (`stageInitialMembers`/`stageMembersUpdate`): локальная эпоха не
+меняется до authoritative finalize. Перед finalize он шифрованно checkpoint-ит точные
+Commit/Welcome/post-commit tree bytes и базовую READY generation для crash retry,
+после успешного finalize выполняет drain и `confirmPendingCommit`. Если finalize
+отклонён (404/409) или после рестарта текущей стала другая generation, клиент ищет
+свою среди READY после базы: найдена — confirm, иначе `discardPendingCommit`,
+возврат к базовой READY (staged initial group удаляется) и обычный catch-up.
+Merge Commit до принятия сервером запрещён: вытесненный координатор иначе остаётся
+в эпохе, которой нет у других листьев. Checkpoint старого клиента с уже merge-нутым
+вытесненным Commit даёт явный `local-state-lost`, восстановление — перелогин;
 target checkpoint-ит join/apply-commit до Welcome ack/ready. Group mutations и
 conversation sync invalidates cached reconciliation. Durable `conversation_updated`
 запускает reconciliation для изменившегося direct даже когда он не открыт; cold
@@ -1221,12 +1237,30 @@ transfer flow.
 direct conversation выполняет retention drain: client читает server envelopes
 по возрастанию authoritative sequence, расшифровывает всё, что ещё доступно
 его current/past MLS state, и сразу сохраняет content в encrypted device-local vault.
-Только после окончания drain разрешён Commit/Welcome advance. Новые OpenMLS
+Только после окончания drain разрешён Commit/Welcome advance. Drain начинается с
+сохранённого per `(device scope, conversation)` курсора непрерывно обработанной
+последовательности (только номера sequence в localStorage), пропускает записи с уже
+сохранённым content и не переписывает неизменённые. Курсор не проходит мимо
+временной ошибки. Все проходы расшифровки одного чата (drain, последняя страница,
+старые страницы, окно вокруг сообщения) сериализованы общим lock, а разрыв между
+локальным хвостом и загружаемым окном расшифровывается по возрастанию до окна.
+Новые OpenMLS
 groups и joins дополнительно хранят count-bounded 128 past epochs: это страховка
 от delivery/Commit ordering для OpenMLS 0.8, а не unlimited key archive и не замена
 configured server TTL (365 days in production). Legacy groups с нулевым window
-защищает drain; уже
+защищает drain: OpenMLS 0.8.1 задаёт размер past-epoch store только при create/join,
+поэтому поднятый в config `max_past_epochs` для них не действует; уже
 удалённые в прошлом secrets server восстановить не может.
+
+Sender ratchet настроен `SenderRatchetConfiguration(1000, 5000)`: сообщение одного
+отправителя расшифровывается, пока оно отстаёт от уже открытого не больше чем на
+1000 generations в той же эпохе (default OpenMLS было 5). Окно нужно, потому что
+история, переход к сообщению и QR history relay используют тот же sender ratchet и
+приходят не в порядке отправки. Skipped keys хранятся только для пропущенных
+сообщений (~150 B каждый, полный window ~150 KB) и удаляются после использования —
+тот же forward-secrecy компромисс, что skipped message keys в Signal. Существующие
+группы получают эту конфигурацию через `set_configuration` в следующей
+state-changing операции; read-only inspection её не меняет.
 
 Каждый v2 message transport содержит `crypto_generation_id` и `crypto_epoch`,
 полученные от того же reconciliation/protect operation. Backend под conversation

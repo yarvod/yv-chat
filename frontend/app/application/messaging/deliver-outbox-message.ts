@@ -7,6 +7,12 @@ import type {
   OutboxFailureCode,
   OutboxMessage,
 } from '../../domain/messaging/outbox'
+import {
+  canRefreshCrypto,
+  cryptoRefreshDelay,
+  isStaleCryptoRejection,
+  MAX_CRYPTO_REFRESHES,
+} from './outbox-crypto-refresh-policy'
 
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000, 300_000] as const
 
@@ -14,6 +20,8 @@ export type OutboxDeliveryResult =
   | { kind: 'deferred', message: OutboxMessage }
   | { kind: 'retryable', message: OutboxMessage }
   | { kind: 'failed', message: OutboxMessage }
+  /** Stored MLS v2 ciphertext is bound to a superseded generation. */
+  | { kind: 'crypto-stale', message: OutboxMessage }
   | { kind: 'sent', message: OutboxMessage, receipt: SendMessageReceipt }
 
 function retryable(error: unknown): boolean {
@@ -50,6 +58,8 @@ export class DeliverOutboxMessage {
       return { kind: 'deferred', message }
     }
     if (message.status === 'failed') return { kind: 'failed', message }
+    // Never resend ciphertext the server already rejected as stale.
+    if (message.cryptoRefreshRequired) return { kind: 'crypto-stale', message }
 
     const sending: OutboxMessage = {
       ...message,
@@ -94,6 +104,9 @@ export class DeliverOutboxMessage {
       await this.outbox.replace(sent)
       return { kind: 'sent', message: sent, receipt }
     } catch (error) {
+      if (isStaleCryptoRejection(error) && canRefreshCrypto(sending)) {
+        return { kind: 'crypto-stale', message: await this.markCryptoStale(sending) }
+      }
       if (retryable(error)) {
         const delayIndex = Math.min(sending.attemptCount - 1, RETRY_DELAYS_MS.length - 1)
         const delay = RETRY_DELAYS_MS[delayIndex] ?? 300_000
@@ -116,5 +129,36 @@ export class DeliverOutboxMessage {
       await this.outbox.replace(failed)
       return { kind: 'failed', message: failed }
     }
+  }
+
+  private async markCryptoStale(sending: OutboxMessage): Promise<OutboxMessage> {
+    const nowMilliseconds = this.clock.nowMilliseconds()
+    const count = (sending.cryptoRefreshCount ?? 0) + 1
+    const updatedAt = new Date(nowMilliseconds).toISOString()
+    const stale: OutboxMessage = count > MAX_CRYPTO_REFRESHES
+      ? {
+          ...sending,
+          status: 'failed',
+          cryptoRefreshRequired: true,
+          cryptoRefreshCount: MAX_CRYPTO_REFRESHES,
+          updatedAt,
+          nextAttemptAt: null,
+          failureCode: 'conflict',
+        }
+      : {
+          ...sending,
+          status: 'pending',
+          cryptoRefreshRequired: true,
+          cryptoRefreshCount: count,
+          updatedAt,
+          // The first rejection re-encrypts immediately after a fresh
+          // reconciliation; repeated rejections back off instead of looping.
+          nextAttemptAt: count === 1
+            ? null
+            : new Date(nowMilliseconds + cryptoRefreshDelay(count - 1)).toISOString(),
+          failureCode: null,
+        }
+    await this.outbox.replace(stale)
+    return stale
   }
 }

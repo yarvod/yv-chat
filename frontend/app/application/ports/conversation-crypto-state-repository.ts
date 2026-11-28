@@ -18,6 +18,14 @@ export interface ConversationCryptoLocalState {
   readonly ratchetTree: Uint8Array | null
   readonly welcome: Uint8Array | null
   readonly targetDeviceIds: readonly string[]
+  /**
+   * READY generation a coordinator checkpoint was staged on. Present (null for
+   * a staged initial group) only on checkpoints written by the staged-Commit
+   * flow; absent on legacy checkpoints whose Commit was merged before finalize.
+   */
+  readonly baseGenerationId?: string | null
+  readonly baseGenerationNumber?: number | null
+  readonly baseEpoch?: number | null
   readonly updatedAt: string
 }
 

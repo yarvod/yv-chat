@@ -80,6 +80,64 @@ describe('encrypted conversation crypto control state', () => {
     )
   })
 
+  it('keeps the READY base of staged-Commit checkpoints and still decodes legacy ones', async () => {
+    const staged: ConversationCryptoLocalState = {
+      ...state,
+      phase: 'coordinator-update-checkpointed',
+      generationNumber: 3,
+      epoch: 4,
+      baseGenerationId: 'e109d71c-8e4f-43fa-aafd-7ef7d16b2475',
+      baseGenerationNumber: 2,
+      baseEpoch: 3,
+    }
+    await store.save(staged)
+    await expect(store.load(ownerDeviceId, conversationId)).resolves.toEqual(staged)
+
+    const initial: ConversationCryptoLocalState = {
+      ...state,
+      baseGenerationId: null,
+      baseGenerationNumber: null,
+      baseEpoch: null,
+    }
+    await store.save(initial)
+    await expect(store.load(ownerDeviceId, conversationId)).resolves.toEqual(initial)
+
+    // `state` has no base keys: a checkpoint written by the merge-before-finalize flow.
+    await store.save(state)
+    const legacy = await store.load(ownerDeviceId, conversationId)
+    expect(legacy).toEqual(state)
+    expect(legacy && 'baseGenerationNumber' in legacy).toBe(false)
+  })
+
+  it.each([
+    ['partial base', { baseGenerationId: 'e109d71c-8e4f-43fa-aafd-7ef7d16b2475' }],
+    ['base on a ready state', {
+      phase: 'ready' as const,
+      commit: null,
+      ratchetTree: null,
+      welcome: null,
+      targetDeviceIds: [],
+      baseGenerationId: null,
+      baseGenerationNumber: null,
+      baseEpoch: null,
+    }],
+    ['incomplete base on an update checkpoint', {
+      phase: 'coordinator-update-checkpointed' as const,
+      baseGenerationId: null,
+      baseGenerationNumber: null,
+      baseEpoch: null,
+    }],
+    ['non-empty base on an initial checkpoint', {
+      baseGenerationId: 'e109d71c-8e4f-43fa-aafd-7ef7d16b2475',
+      baseGenerationNumber: 1,
+      baseEpoch: 1,
+    }],
+  ])('rejects a checkpoint with %s', async (_label, patch) => {
+    await store.save({ ...state, ...patch })
+    await expect(store.load(ownerDeviceId, conversationId))
+      .rejects.toMatchObject({ kind: 'corrupt' })
+  })
+
   it('fails closed when a persisted checkpoint is altered', async () => {
     await store.save(state)
     store.close()

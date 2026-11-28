@@ -5,6 +5,7 @@ from uuid import UUID, uuid5
 
 from messenger.application.conversation_crypto.dto import ConversationCryptoResult
 from messenger.application.conversation_crypto.materialize import materialize_generation
+from messenger.application.conversation_crypto.policy import ConversationCryptoPolicy
 from messenger.application.conversation_crypto.roster import active_crypto_roster
 from messenger.application.device_crypto.key_package_policy import KEY_PACKAGE_MAX_QUEUE_AGE
 from messenger.application.errors import (
@@ -13,7 +14,10 @@ from messenger.application.errors import (
     OwnedDeviceNotFoundError,
 )
 from messenger.application.ports.clock import Clock
-from messenger.application.ports.conversation_crypto import ConversationCryptoUnitOfWorkFactory
+from messenger.application.ports.conversation_crypto import (
+    ConversationCryptoUnitOfWork,
+    ConversationCryptoUnitOfWorkFactory,
+)
 from messenger.application.ports.realtime import RealtimeNotifier
 from messenger.application.realtime import notifications_from_sync
 from messenger.application.realtime.publish import publish_best_effort
@@ -43,11 +47,13 @@ class BeginConversationCrypto:
         clock: Clock,
         sync_policy: SyncPolicy,
         realtime_notifier: RealtimeNotifier,
+        policy: ConversationCryptoPolicy,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._clock = clock
         self._sync_policy = sync_policy
         self._realtime_notifier = realtime_notifier
+        self._policy = policy
 
     async def execute(self, command: BeginConversationCryptoCommand) -> ConversationCryptoResult:
         async with self._unit_of_work() as uow:
@@ -162,22 +168,26 @@ class BeginConversationCrypto:
                 and current.status is ConversationCryptoStatus.PENDING
                 and current_roster_matches
             ):
-                # Older clients could reserve a generation before consuming their
-                # Welcome. A confirmed leaf can replace that reservation; a device
-                # which has acknowledged its Welcome keeps its existing Commit.
-                reserved = previous_required.get(current.coordinator_device_id)
+                # Only a confirmed leaf of the latest READY generation may replace
+                # another coordinator's reservation. It does so immediately when an
+                # older client reserved before consuming its Welcome, otherwise only
+                # after the coordinator failed to finalize within the takeover
+                # interval: an unfinished PENDING generation blocks every sender.
                 if (
                     requesting_leaf is None
                     or current.coordinator_device_id == command.device_id
                     or previous_ready is None
-                    or reserved is None
-                    or reserved.key_package_id is None
                 ):
                     return await materialize_generation(uow, current)
-                welcome = await uow.welcomes.get_for_device(
-                    generation_id=previous_ready.id, device_id=current.coordinator_device_id
+                reservation_expired = (
+                    now - current.created_at >= self._policy.pending_takeover_after
                 )
-                if welcome is not None and welcome.acknowledged_at is not None:
+                if not reservation_expired and not await self._is_unconfirmed_reservation(
+                    uow,
+                    current=current,
+                    previous_ready=previous_ready,
+                    previous_required=previous_required,
+                ):
                     return await materialize_generation(uow, current)
             if (
                 current is not None
@@ -284,16 +294,25 @@ class BeginConversationCrypto:
 
             await uow.generations.add(generation)
             await uow.required_devices.add_many(required)
-            notification_user_ids = (
+            notification_user_ids: set[UUID] = (
                 {coordinator.user_id}
                 if generation.status is ConversationCryptoStatus.PENDING
                 else (
-                    active_user_ids
+                    set(active_user_ids)
                     if generation.block_reason
                     is ConversationCryptoBlockReason.DEVICE_ROSTER_CHANGED
                     else set()
                 )
             )
+            if (
+                current is not None
+                and current.status is ConversationCryptoStatus.PENDING
+                and current.coordinator_device_id != coordinator.id
+            ):
+                # The replaced coordinator may hold a staged Commit for the
+                # superseded generation. A durable wake-up lets it discard that
+                # Commit promptly instead of waiting for its finalize to fail.
+                notification_user_ids.add(current.coordinator_user_id)
             sync_events = (
                 events_for_users(
                     notification_user_ids,
@@ -314,3 +333,24 @@ class BeginConversationCrypto:
             notifications_from_sync(sync_events),
         )
         return result
+
+    @staticmethod
+    async def _is_unconfirmed_reservation(
+        uow: ConversationCryptoUnitOfWork,
+        *,
+        current: ConversationCryptoGeneration,
+        previous_ready: ConversationCryptoGeneration,
+        previous_required: dict[UUID, ConversationCryptoRequiredDevice],
+    ) -> bool:
+        """Return whether an older client reserved before acknowledging its Welcome.
+
+        Such a coordinator cannot hold a Commit built on the previous READY state,
+        so a confirmed leaf may replace the reservation without waiting.
+        """
+        reserved = previous_required.get(current.coordinator_device_id)
+        if reserved is None or reserved.key_package_id is None:
+            return False
+        welcome = await uow.welcomes.get_for_device(
+            generation_id=previous_ready.id, device_id=current.coordinator_device_id
+        )
+        return welcome is None or welcome.acknowledged_at is None

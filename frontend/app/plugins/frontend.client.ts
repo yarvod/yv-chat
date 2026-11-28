@@ -43,6 +43,8 @@ import { DirectAttachmentSecrets } from '../application/messaging/direct-message
 import { ClearDeviceMediaCache } from '../application/storage/clear-device-media-cache'
 import { InspectDeviceMediaCache } from '../application/storage/inspect-device-media-cache'
 import { RetryOutboxMessage } from '../application/messaging/retry-outbox-message'
+import { ReprotectOutboxMessage } from '../application/messaging/reprotect-outbox-message'
+import { ConversationDecryptLock } from '../application/messaging/conversation-decrypt-lock'
 import { GetDeviceCryptoRegistration } from '../application/device-crypto/get-device-crypto-registration'
 import { ListDeviceKeyPackages } from '../application/device-crypto/list-device-key-packages'
 import { ReplenishDeviceKeyPackages } from '../application/device-crypto/replenish-device-key-packages'
@@ -87,6 +89,7 @@ import { BrowserVideoNoteRecorder } from '../infrastructure/browser/video-note-r
 import { IndexedDbMessageArchive } from '../infrastructure/storage/indexeddb-message-archive'
 import { IndexedDbMessengerSnapshotStore } from '../infrastructure/storage/indexeddb-messenger-snapshot-store'
 import { IndexedDbMessageOutbox } from '../infrastructure/storage/indexeddb-message-outbox'
+import { LocalRetentionDrainCursor } from '../infrastructure/storage/local-retention-drain-cursor'
 import { IndexedDbOfflineAccountStore } from '../infrastructure/storage/indexeddb-offline-account-store'
 import { BrowserDeviceHistorySyncJobStore } from '../infrastructure/storage/browser-device-history-sync-jobs'
 import { EncryptedMediaCache } from '../infrastructure/storage/encrypted-media-cache'
@@ -187,6 +190,10 @@ export default defineNuxtPlugin(nuxtApp => {
   const messengerSnapshotStore = new IndexedDbMessengerSnapshotStore()
   const offlineAccountStore = new IndexedDbOfflineAccountStore()
   const messageOutbox = new IndexedDbMessageOutbox()
+  // Shared by the messenger history and the layout-level epoch drainer so MLS
+  // processing of one conversation never interleaves and drain progress is reused.
+  const conversationDecryptLock = new ConversationDecryptLock()
+  const retentionDrainCursor = new LocalRetentionDrainCursor()
   const mediaCache = new EncryptedMediaCache()
   const directAttachmentSecrets = new DirectAttachmentSecrets()
   const attachmentCipher = new WebCryptoAttachmentCipher()
@@ -240,6 +247,8 @@ export default defineNuxtPlugin(nuxtApp => {
           messageArchive,
           messageProtection,
           directAttachmentSecrets,
+          undefined,
+          { decryptLock: conversationDecryptLock, drainCursor: retentionDrainCursor },
         )
         epochHistories.set(storageScope, history)
       }
@@ -321,6 +330,14 @@ export default defineNuxtPlugin(nuxtApp => {
         deliverOutboxMessage: new DeliverOutboxMessage(messageOutbox, messagingGateway, clock),
         acknowledgeOutboxMessage: new AcknowledgeOutboxMessage(messageOutbox),
         retryOutboxMessage: new RetryOutboxMessage(messageOutbox, clock),
+        reprotectOutboxMessage: new ReprotectOutboxMessage(
+          messageOutbox,
+          messageProtection,
+          clock,
+          conversationId => deviceCryptoSession.invalidateConversation(conversationId),
+        ),
+        conversationDecryptLock,
+        retentionDrainCursor,
         deviceInfo,
         haptics,
         themePreferences,

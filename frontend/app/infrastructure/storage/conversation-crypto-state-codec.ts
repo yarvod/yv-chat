@@ -57,6 +57,51 @@ function nullablePositiveInteger(item: Record<string, unknown>, name: string): n
   return Number(value)
 }
 
+function nullableNonNegativeInteger(item: Record<string, unknown>, name: string): number | null {
+  const value = item[name]
+  if (value === null) return null
+  if (!Number.isSafeInteger(value) || Number(value) < 0) fail()
+  return Number(value)
+}
+
+interface CheckpointBase {
+  baseGenerationId: string | null
+  baseGenerationNumber: number | null
+  baseEpoch: number | null
+}
+
+/**
+ * Staged-Commit checkpoints carry their READY base; legacy records written
+ * before that flow have none of these keys and stay decodable unchanged.
+ */
+function checkpointBase(
+  item: Record<string, unknown>,
+  currentPhase: ConversationCryptoLocalPhase,
+): CheckpointBase | null {
+  const present = ['baseGenerationId', 'baseGenerationNumber', 'baseEpoch']
+    .filter(name => name in item)
+  if (present.length === 0) return null
+  if (present.length !== 3) fail()
+  const base = {
+    baseGenerationId: nullableUuid(item, 'baseGenerationId'),
+    baseGenerationNumber: nullablePositiveInteger(item, 'baseGenerationNumber'),
+    baseEpoch: nullableNonNegativeInteger(item, 'baseEpoch'),
+  }
+  const empty = base.baseGenerationId === null
+    && base.baseGenerationNumber === null
+    && base.baseEpoch === null
+  const complete = base.baseGenerationId !== null
+    && base.baseGenerationNumber !== null
+    && base.baseEpoch !== null
+  if (currentPhase === 'coordinator-checkpointed' && !empty) fail()
+  if (currentPhase === 'coordinator-update-checkpointed' && !complete) fail()
+  if (
+    currentPhase !== 'coordinator-checkpointed'
+    && currentPhase !== 'coordinator-update-checkpointed'
+  ) fail()
+  return base
+}
+
 function phase(value: unknown): ConversationCryptoLocalPhase {
   if (
     value !== 'bootstrap-requested'
@@ -97,13 +142,15 @@ function parseState(value: unknown): ConversationCryptoLocalState {
   const updatedAt = item.updatedAt
   if (!Array.isArray(targetDeviceIds) || targetDeviceIds.length > 200) fail()
   if (typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt))) fail()
+  const currentPhase = phase(item.phase)
+  const base = checkpointBase(item, currentPhase)
   return {
     ownerDeviceId: requiredUuid(item, 'ownerDeviceId'),
     conversationId: requiredUuid(item, 'conversationId'),
     bootstrapRequestId: requiredUuid(item, 'bootstrapRequestId'),
     generationId: nullableUuid(item, 'generationId'),
     generationNumber: nullablePositiveInteger(item, 'generationNumber'),
-    phase: phase(item.phase),
+    phase: currentPhase,
     epoch: nullablePositiveInteger(item, 'epoch'),
     commit: decodeBytes(item.commit),
     ratchetTree: decodeBytes(item.ratchetTree),
@@ -112,6 +159,7 @@ function parseState(value: unknown): ConversationCryptoLocalState {
       if (typeof deviceId !== 'string' || !UUID_PATTERN.test(deviceId)) fail()
       return deviceId
     }),
+    ...(base ?? {}),
     updatedAt,
   }
 }
