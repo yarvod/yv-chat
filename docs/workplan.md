@@ -2,7 +2,7 @@
 
 ## WP-154 — Надёжная установка звонков
 
-Статус: **реализовано локально, `make ci` проходит; коммит и rollout ожидаются**.
+Статус: **развернуто, проверка на физических устройствах ожидается**.
 Backlog: `BL-FIX-081`. Дефекты: `BUG-157`–`BUG-162`.
 
 1. Backend: `CallStateConflictError` больше не закрывает WebSocket. Отправитель
@@ -37,3 +37,7 @@ ICE, очередь terminal signals, парсер, текст overlay).
 compose/deploy/docs checks. Heartbeat sweep в живом процессе и реальные сети не
 проверялись; порядок запуска realtime в `ChatWorkspace` проверен тестом по исходнику,
 без монтирования компонента.
+
+Workflow `46165084393` развернул `d69fa57` (вместе с WP-153 `267cac7`). Оба
+production origin прошли проверку API health и Service Worker; v11 WASM совпадает
+с релизным по SHA-256.

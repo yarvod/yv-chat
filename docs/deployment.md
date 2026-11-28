@@ -11,7 +11,23 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — WP-152 MLS enrollment and legacy history recovery
+## Latest rollout — WP-153 MLS delivery stability and WP-154 call reliability
+
+- Deployed on 2026-11-28 from `d69fa57e4ba11c6adecfcfce6e02423691a14e3c`
+  (includes `267cac7`).
+  [Production workflow 46165084393](https://github.com/yarvod/yv-chat/actions/runs/46165084393)
+  passed repository verification with PostgreSQL, dependency audit, both image
+  builds and rollout health checks; the separate CI run also passed.
+- Both public origins returned API health 200. The published Service Worker
+  precaches OpenMLS v11; the served v11 WASM SHA-256
+  `4e08acf83a73208eb3dd36c104e8838c541269ffeca6ea5e6be92256132f9fbd` matches the
+  release asset on both origins. v10 remains served for rolling compatibility.
+- New settings use their defaults: `CONVERSATION_CRYPTO_PENDING_TAKEOVER_SECONDS=120`,
+  `CALL_RINGING_DISCONNECT_GRACE_SECONDS=20`, `CALL_ACTIVE_DISCONNECT_GRACE_SECONDS=45`.
+- Physical two-device checks (direct messages, QR enrollment, call answered from a
+  notification) are pending.
+
+## Prior rollout — WP-152 MLS enrollment and legacy history recovery
 
 - Deployed on 2026-11-12 from `fb3b70d9f2b1369b9b61710222c8e451980e9f7a`.
   [Production workflow 43227051774](https://github.com/yarvod/yv-chat/actions/runs/43227051774)
