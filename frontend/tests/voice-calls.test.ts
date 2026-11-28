@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CallRealtimeFrame } from '../app/domain/messaging/realtime'
 import type { OutgoingCallSignal } from '../app/application/ports/realtime-gateway'
-import type { ScreenShareQuality } from '../app/domain/calls/voice-call'
+import type { ScreenShareQuality, VoiceCallState } from '../app/domain/calls/voice-call'
 import type { NativeCallAudioPort } from '../app/application/ports/native-call-audio'
 import { BrowserVoiceCallService } from '../app/infrastructure/webrtc/browser-voice-call-service'
 
@@ -1526,5 +1526,190 @@ describe('browser voice calls', () => {
     expect(camera.track.stop).toHaveBeenCalledOnce()
     expect(stream.track.stop).toHaveBeenCalledOnce()
     expect(FakePeerConnection.instances[0]?.close).toHaveBeenCalledOnce()
+  })
+
+  describe('server-side call outcomes and resilient signaling', () => {
+    function serverEnd(callId: string, reason: string): CallRealtimeFrame {
+      return {
+        type: 'call_ended', version: 2, eventId: `end-${reason}`,
+        conversationId: CONVERSATION, callId,
+        actorUserId: BOB_USER, actorDeviceId: BOB_DEVICE,
+        sdp: null, candidate: null, reason, identitySignature: null,
+      }
+    }
+
+    async function acceptedIncoming() {
+      const recordHistory = vi.fn(async () => undefined)
+      const service = new BrowserVoiceCallService(
+        signaling, config, fakeIdentity(), BOB_USER, BOB_DEVICE, recordHistory, fakeTones(),
+      )
+      let latest: VoiceCallState | null = null
+      service.subscribe(state => { latest = state })
+      await service.apply(incomingFrame())
+      await service.accept()
+      return { service, latest: () => latest }
+    }
+
+    it('ends an answer sent after the ring expired instead of hanging in connecting', async () => {
+      const { service, latest } = await acceptedIncoming()
+      expect(latest()).toMatchObject({ phase: 'connecting' })
+
+      await service.apply(serverEnd('incoming-call', 'not_active'))
+
+      expect(latest()).toMatchObject({ phase: 'ended', notice: 'Звонок уже завершён' })
+      expect(FakePeerConnection.instances[0]?.close).toHaveBeenCalled()
+      expect(stream.track.stop).toHaveBeenCalled()
+    })
+
+    it('maps every server end reason to a terminal state and a caller outcome', async () => {
+      const cases: Array<[string, string, string]> = [
+        ['not_active', 'ended', 'Звонок уже завершён'],
+        ['replaced', 'ended', 'Звонок завершён'],
+        ['connection_lost', 'ended', 'Связь с собеседником потеряна'],
+        ['conflict', 'error', 'Сервер отклонил сигнал звонка. Попробуйте позвонить ещё раз'],
+      ]
+      const outcomes: Record<string, string> = {
+        not_active: 'cancelled',
+        replaced: 'cancelled',
+        connection_lost: 'failed',
+        conflict: 'failed',
+      }
+      for (const [reason, phase, notice] of cases) {
+        signals.length = 0
+        const recordHistory = vi.fn(async () => undefined)
+        const service = new BrowserVoiceCallService(
+          signaling, config, fakeIdentity(), ALICE_USER, ALICE_DEVICE, recordHistory, fakeTones(),
+        )
+        let latest: unknown = null
+        service.subscribe(state => { latest = state })
+        await service.start(CONVERSATION, BOB_USER)
+        const offer = signals.find(signal => signal.type === 'call_offer')!
+
+        await service.apply(serverEnd(offer.call_id, reason))
+
+        expect(latest).toMatchObject({ phase, notice })
+        expect(recordHistory).toHaveBeenCalledWith(CONVERSATION, expect.objectContaining({
+          callId: offer.call_id,
+          outcome: outcomes[reason],
+        }))
+        service.dispose()
+      }
+    })
+
+    it('treats a lost peer after connection as a completed call', async () => {
+      const recordHistory = vi.fn(async () => undefined)
+      const service = new BrowserVoiceCallService(
+        signaling, config, fakeIdentity(), ALICE_USER, ALICE_DEVICE, recordHistory, fakeTones(),
+      )
+      await service.start(CONVERSATION, BOB_USER)
+      const offer = signals.find(signal => signal.type === 'call_offer')!
+      await service.apply({
+        ...serverEnd(offer.call_id, 'unused'),
+        type: 'call_answer', sdp: 'answer-sdp', reason: null,
+        identitySignature: '07'.repeat(64),
+      })
+      const peer = FakePeerConnection.instances[0]!
+      peer.connectionState = 'connected'
+      peer.dispatchEvent(new Event('connectionstatechange'))
+
+      await service.apply(serverEnd(offer.call_id, 'connection_lost'))
+
+      expect(recordHistory).toHaveBeenCalledWith(CONVERSATION, expect.objectContaining({
+        outcome: 'completed',
+      }))
+    })
+
+    it('keeps the call when the browser rejects an individual ICE candidate', async () => {
+      const { service, latest } = await acceptedIncoming()
+      const peer = FakePeerConnection.instances[0]!
+      peer.addIceCandidate.mockRejectedValueOnce(new DOMException('Unknown ufrag', 'OperationError'))
+
+      await expect(service.apply(incomingFrame({
+        type: 'ice_candidate', sdp: null, identitySignature: null,
+        candidate: JSON.stringify({ candidate: 'candidate:bad', sdpMid: '9' }),
+      }))).resolves.toBeUndefined()
+      await expect(service.apply(incomingFrame({
+        type: 'ice_candidate', sdp: null, identitySignature: null, candidate: 'not-json',
+      }))).resolves.toBeUndefined()
+      await service.apply(incomingFrame({
+        type: 'ice_candidate', sdp: null, identitySignature: null,
+        candidate: JSON.stringify({ candidate: 'candidate:good', sdpMid: '0' }),
+      }))
+
+      expect(latest()).toMatchObject({ phase: 'connecting' })
+      expect(peer.addIceCandidate).toHaveBeenLastCalledWith({ candidate: 'candidate:good', sdpMid: '0' })
+      expect(peer.close).not.toHaveBeenCalled()
+    })
+
+    it('queues a terminal signal while offline and delivers it on reconnect', async () => {
+      const sent: OutgoingCallSignal[] = []
+      let online = true
+      let reconnect: (() => void) | null = null
+      const flaky = {
+        sendCallSignal(signal: OutgoingCallSignal): boolean {
+          if (!online) return false
+          sent.push(signal)
+          return true
+        },
+        onConnected(listener: () => void) {
+          reconnect = listener
+          return () => { reconnect = null }
+        },
+      }
+      const service = new BrowserVoiceCallService(
+        flaky, config, fakeIdentity(), ALICE_USER, ALICE_DEVICE, null, fakeTones(),
+      )
+      await service.start(CONVERSATION, BOB_USER)
+      const offer = sent.find(signal => signal.type === 'call_offer')!
+      online = false
+
+      service.hangup()
+      expect(sent.some(signal => signal.type === 'call_ended')).toBe(false)
+
+      online = true
+      reconnect!()
+      expect(sent.filter(signal => signal.type === 'call_ended')).toEqual([
+        expect.objectContaining({ call_id: offer.call_id, reason: 'hangup' }),
+      ])
+      reconnect!()
+      expect(sent.filter(signal => signal.type === 'call_ended')).toHaveLength(1)
+
+      service.dispose()
+      expect(reconnect).toBeNull()
+    })
+
+    it('drops a queued terminal signal after its short lifetime', async () => {
+      vi.useFakeTimers()
+      try {
+        const sent: OutgoingCallSignal[] = []
+        let online = true
+        let reconnect: (() => void) | null = null
+        const flaky = {
+          sendCallSignal(signal: OutgoingCallSignal): boolean {
+            if (!online) return false
+            sent.push(signal)
+            return true
+          },
+          onConnected(listener: () => void) {
+            reconnect = listener
+            return () => { reconnect = null }
+          },
+        }
+        const service = new BrowserVoiceCallService(
+          flaky, config, fakeIdentity(), ALICE_USER, ALICE_DEVICE, null, fakeTones(),
+        )
+        await service.start(CONVERSATION, BOB_USER)
+        online = false
+        service.hangup()
+
+        vi.advanceTimersByTime(60_001)
+        online = true
+        reconnect!()
+
+        expect(sent.some(signal => signal.type === 'call_ended')).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 })

@@ -346,4 +346,64 @@ describe('realtime sync', () => {
     listeners.get('realtimeClose')?.({ connectionId: 1, code: 1006 } as never)
     expect(callbacks.onClose).toHaveBeenCalledWith({ unauthorized: false })
   })
+
+  it('ignores a newer unknown frame type but still closes on a malformed known frame', () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    vi.stubGlobal('window', { location: { href: 'https://chat.example/chat' } })
+    const callbacks = { onFrame: vi.fn(), onOpen: vi.fn(), onClose: vi.fn() }
+    new BrowserRealtimeGateway().connect(callbacks)
+    const socket = FakeWebSocket.instances.at(-1)!
+
+    socket.dispatchEvent(new MessageEvent('message', {
+      data: JSON.stringify({ type: 'call_quality_hint', event_id: 'future', level: 3 }),
+    }))
+    expect(socket.close).not.toHaveBeenCalled()
+    expect(callbacks.onFrame).not.toHaveBeenCalled()
+
+    socket.dispatchEvent(new MessageEvent('message', {
+      data: JSON.stringify({ type: 'call_offer', version: 2 }),
+    }))
+    expect(socket.close).toHaveBeenCalledWith(4400, 'invalid frame')
+    expect(() => parseRealtimeFrame({ type: 'call_quality_hint' })).toThrow(ApplicationError)
+    vi.unstubAllGlobals()
+  })
+
+  it('notifies connection listeners on every open and runs an explicit catch-up', async () => {
+    const gateway = new FakeRealtimeGateway()
+    const scheduler = new FakeScheduler()
+    const catchUp = vi.fn().mockResolvedValue(undefined)
+    const service = new RealtimeSyncService(gateway, scheduler)
+    const connected = vi.fn()
+    const failing = vi.fn(() => { throw new Error('listener bug') })
+    service.onConnected(failing)
+    const unsubscribe = service.onConnected(connected)
+
+    service.start(catchUp, vi.fn())
+    gateway.callbacks[0]?.onOpen()
+    expect(connected).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(catchUp).toHaveBeenCalledTimes(1))
+
+    gateway.callbacks[0]?.onClose({ unauthorized: false })
+    scheduler.onceTasks[0]?.run()
+    gateway.callbacks[1]?.onOpen()
+    expect(connected).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(catchUp).toHaveBeenCalledTimes(2))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    await service.catchUpNow()
+    await vi.waitFor(() => expect(catchUp).toHaveBeenCalledTimes(3))
+
+    unsubscribe()
+    gateway.callbacks[1]?.onClose({ unauthorized: false })
+    scheduler.onceTasks[1]?.run()
+    gateway.callbacks[2]?.onOpen()
+    expect(connected).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(catchUp).toHaveBeenCalledTimes(4))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    // A stopped service performs no catch-up.
+    service.stop()
+    await service.catchUpNow()
+    expect(catchUp).toHaveBeenCalledTimes(4)
+  })
 })

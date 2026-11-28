@@ -24,6 +24,13 @@ import type {
 
 interface CallSignalingTransport {
   sendCallSignal(signal: OutgoingCallSignal): boolean
+  /** Called on every realtime (re)connect; returns an unsubscribe function. */
+  onConnected?(listener: () => void): () => void
+}
+
+interface PendingTerminalSignal {
+  readonly signal: OutgoingCallSignal
+  readonly expiresAt: number
 }
 
 interface CallConfigGateway {
@@ -50,6 +57,11 @@ const VIDEO_MAX_BITRATE = 1_200_000
 const CALL_CONNECTION_TIMEOUT_MS = 30_000
 const CALL_RECONNECT_TIMEOUT_MS = 15_000
 const MAX_BUFFERED_ICE_CANDIDATES = 64
+// A terminal signal that could not be sent (socket closed) is retried on the
+// next realtime open, so the server does not keep a stale call that blocks the
+// next call in the conversation. The server forgets ringing calls after 60 s.
+const TERMINAL_SIGNAL_TTL_MS = 60_000
+const MAX_PENDING_TERMINAL_SIGNALS = 8
 
 function screenShareConstraints(quality: ScreenShareQuality): MediaTrackConstraints {
   const width = { 720: 1_280, 1080: 1_920, 1440: 2_560 }[quality.resolution]
@@ -143,6 +155,8 @@ export class BrowserVoiceCallService {
   private signalingQueue: Promise<void> = Promise.resolve()
   private signalingGeneration = 0
   private operationGeneration = 0
+  private pendingTerminalSignals: PendingTerminalSignal[] = []
+  private readonly stopConnectedSubscription: (() => void) | null
 
   constructor(
     private readonly signaling: CallSignalingTransport,
@@ -153,7 +167,11 @@ export class BrowserVoiceCallService {
     private readonly recordHistory: VoiceCallHistoryRecorder | null = null,
     private readonly tones: CallTonePlayer = new BrowserCallToneService(),
     private readonly nativeCallAudio: NativeCallAudioPort | null = null,
-  ) {}
+  ) {
+    this.stopConnectedSubscription = signaling.onConnected?.(
+      () => this.flushTerminalSignals(),
+    ) ?? null
+  }
 
   subscribe(listener: (state: VoiceCallState) => void): () => void {
     this.listeners.add(listener)
@@ -531,6 +549,7 @@ export class BrowserVoiceCallService {
   dispose(): void {
     this.reset()
     this.tones.dispose()
+    this.stopConnectedSubscription?.()
   }
 
   apply(frame: CallRealtimeFrame): Promise<void> {
@@ -703,12 +722,18 @@ export class BrowserVoiceCallService {
       return
     }
     if (frame.type === 'ice_candidate' && frame.candidate) {
-      const candidate = this.parseCandidate(frame.candidate)
+      let candidate: RTCIceCandidateInit
+      try {
+        candidate = this.parseCandidate(frame.candidate)
+      } catch {
+        // One malformed candidate must not end an otherwise healthy call.
+        return
+      }
       if (!this.peer?.remoteDescription) {
         if (this.pendingCandidates.length < MAX_BUFFERED_ICE_CANDIDATES) {
           this.pendingCandidates.push(candidate)
         }
-      } else await this.peer.addIceCandidate(candidate)
+      } else await this.addRemoteCandidate(this.peer, candidate)
       return
     }
     if (frame.type === 'call_rejected') {
@@ -718,16 +743,44 @@ export class BrowserVoiceCallService {
       )
       return
     }
-    if (frame.type === 'call_ended') {
-      const outcome = frame.reason === 'timeout'
-        ? 'missed'
-        : frame.reason === 'media_error'
-          ? 'failed'
-          : this.connectedAt === null ? 'cancelled' : 'completed'
-      this.finish(
-        frame.reason === 'answered_elsewhere' ? 'Принято на другом устройстве' : 'Звонок завершён',
-        outcome,
-      )
+    if (frame.type === 'call_ended') this.applyRemoteEnd(frame.reason)
+  }
+
+  private applyRemoteEnd(reason: string | null): void {
+    const connected = this.connectedAt !== null
+    switch (reason) {
+      case 'timeout':
+        this.finish('Звонок завершён', 'missed')
+        return
+      case 'media_error':
+        this.finish('Звонок завершён', 'failed')
+        return
+      case 'answered_elsewhere':
+        this.finish('Принято на другом устройстве', connected ? 'completed' : 'cancelled')
+        return
+      case 'not_active':
+        // The server no longer has this call (ring expired, already ended or
+        // never stored), e.g. an answer sent after the 60 s ring window.
+        this.finish(
+          'Звонок уже завершён',
+          connected
+            ? 'completed'
+            : !this.caller
+                ? 'missed'
+                : this.state.phase === 'outgoing' ? 'cancelled' : 'failed',
+        )
+        return
+      case 'replaced':
+        this.finish('Звонок завершён', connected ? 'completed' : 'cancelled')
+        return
+      case 'connection_lost':
+        this.finish('Связь с собеседником потеряна', connected ? 'completed' : 'failed')
+        return
+      case 'conflict':
+        this.fail('Сервер отклонил сигнал звонка. Попробуйте позвонить ещё раз')
+        return
+      default:
+        this.finish('Звонок завершён', connected ? 'completed' : 'cancelled')
     }
   }
 
@@ -880,7 +933,20 @@ export class BrowserVoiceCallService {
     if (!peer) return
     for (const candidate of this.pendingCandidates.splice(0)) {
       if (this.peer !== peer) return
+      await this.addRemoteCandidate(peer, candidate)
+    }
+  }
+
+  private async addRemoteCandidate(
+    peer: RTCPeerConnection,
+    candidate: RTCIceCandidateInit,
+  ): Promise<void> {
+    try {
       await peer.addIceCandidate(candidate)
+    } catch {
+      // Browsers reject individual candidates for benign reasons (unknown mid,
+      // end-of-candidates markers, an unsupported transport). ICE continues
+      // with the remaining candidates; the connection timeout still applies.
     }
   }
 
@@ -1180,13 +1246,31 @@ export class BrowserVoiceCallService {
 
   private sendTerminal(type: 'call_rejected' | 'call_ended', reason: string): void {
     if (!this.state.conversationId || !this.state.callId) return
-    this.send({
+    const signal: OutgoingCallSignal = {
       type,
       version: 2,
       conversation_id: this.state.conversationId,
       call_id: this.state.callId,
       reason,
-    })
+    }
+    if (this.send(signal)) return
+    const now = Date.now()
+    // One terminal signal per call: the latest decision replaces earlier ones.
+    this.pendingTerminalSignals = [
+      ...this.pendingTerminalSignals.filter(item => (
+        item.expiresAt > now && item.signal.call_id !== signal.call_id
+      )),
+      { signal, expiresAt: now + TERMINAL_SIGNAL_TTL_MS },
+    ].slice(-MAX_PENDING_TERMINAL_SIGNALS)
+  }
+
+  private flushTerminalSignals(): void {
+    const now = Date.now()
+    const pending = this.pendingTerminalSignals.filter(item => item.expiresAt > now)
+    this.pendingTerminalSignals = []
+    for (const item of pending) {
+      if (!this.send(item.signal)) this.pendingTerminalSignals.push(item)
+    }
   }
 
   private armRingTimeout(): void {

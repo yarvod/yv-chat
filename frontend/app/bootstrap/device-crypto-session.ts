@@ -52,6 +52,11 @@ interface ActiveDeviceCryptoScope {
 
 type CryptoGatewayFactory = () => DeviceCryptoGateway & MlsConversationGateway & CallIdentityGateway
 
+interface ReadyWaiter {
+  resolve(scope: ActiveDeviceCryptoScope): void
+  reject(error: unknown): void
+}
+
 export class DeviceCryptoSession implements MlsConversationGateway, CallIdentityGateway {
   private active: ActiveDeviceCryptoScope | null = null
   private initializing: { binding: string, promise: Promise<InitializedDeviceCrypto> } | null = null
@@ -61,6 +66,7 @@ export class DeviceCryptoSession implements MlsConversationGateway, CallIdentity
   >()
   private readonly readyConversations = new Map<string, ReconcileConversationCryptoResult>()
   private poolRefresh: Promise<void> | null = null
+  private readonly readyWaiters = new Set<ReadyWaiter>()
   private readonly epochDrainers = new Map<
     string,
     NonNullable<ReconcileConversationCryptoHooks['beforeEpochAdvance']>
@@ -73,6 +79,12 @@ export class DeviceCryptoSession implements MlsConversationGateway, CallIdentity
     private readonly state: ConversationCryptoStateRepository,
     private readonly ids: ClientIdGenerator,
     private readonly createGateway: CryptoGatewayFactory,
+    /**
+     * A call offer may arrive over realtime before this device finished
+     * restoring its crypto identity (cold start from a notification). Call
+     * identity operations wait this long for initialization, then fail closed.
+     */
+    private readonly callIdentityWaitMs: number = 20_000,
   ) {}
 
   async initialize(command: DeviceCryptoIdentityCommand): Promise<InitializedDeviceCrypto> {
@@ -177,25 +189,60 @@ export class DeviceCryptoSession implements MlsConversationGateway, CallIdentity
     return this.requireActive().gateway.unprotectMessage(command)
   }
 
-  signCallBinding(command: CallBindingCommand): Promise<CallBindingSignatureResult> {
-    return this.requireActive().gateway.signCallBinding(command)
+  async signCallBinding(command: CallBindingCommand): Promise<CallBindingSignatureResult> {
+    return await (await this.callIdentityScope()).gateway.signCallBinding(command)
   }
 
-  verifyCallBinding(
+  async verifyCallBinding(
     command: CallBindingCommand & { signature: Uint8Array },
   ): Promise<CallBindingVerificationResult> {
-    return this.requireActive().gateway.verifyCallBinding(command)
+    return await (await this.callIdentityScope()).gateway.verifyCallBinding(command)
   }
 
-  deriveCallVerificationCode(
+  async deriveCallVerificationCode(
     command: CallVerificationCodeCommand,
   ): Promise<CallVerificationCodeResult> {
-    return this.requireActive().gateway.deriveCallVerificationCode(command)
+    return await (await this.callIdentityScope()).gateway.deriveCallVerificationCode(command)
   }
 
   async dispose(): Promise<void> {
     if (this.initializing) await this.initializing.promise.catch(() => undefined)
     await this.disposeActive()
+    this.settleReadyWaiters(new DeviceCryptoError('not-provisioned'))
+  }
+
+  /**
+   * Resolve the active scope, waiting for an in-flight or upcoming
+   * initialization. Fails closed on timeout or when initialization fails.
+   */
+  private callIdentityScope(): Promise<ActiveDeviceCryptoScope> {
+    if (this.active) return Promise.resolve(this.active)
+    return new Promise((resolve, reject) => {
+      const waiter: ReadyWaiter = {
+        resolve: (scope) => {
+          clearTimeout(timer)
+          this.readyWaiters.delete(waiter)
+          resolve(scope)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          this.readyWaiters.delete(waiter)
+          reject(error)
+        },
+      }
+      const timer = setTimeout(
+        () => waiter.reject(new DeviceCryptoError('not-provisioned')),
+        this.callIdentityWaitMs,
+      )
+      this.readyWaiters.add(waiter)
+    })
+  }
+
+  private settleReadyWaiters(outcome: ActiveDeviceCryptoScope | Error): void {
+    for (const waiter of [...this.readyWaiters]) {
+      if (outcome instanceof Error) waiter.reject(outcome)
+      else waiter.resolve(outcome)
+    }
   }
 
   private async start(
@@ -224,9 +271,13 @@ export class DeviceCryptoSession implements MlsConversationGateway, CallIdentity
           this.ids,
         ),
       }
+      this.settleReadyWaiters(this.active)
       return current
     } catch (error) {
       await gateway.dispose().catch(() => undefined)
+      this.settleReadyWaiters(
+        error instanceof Error ? error : new DeviceCryptoError('not-provisioned'),
+      )
       throw error
     }
   }

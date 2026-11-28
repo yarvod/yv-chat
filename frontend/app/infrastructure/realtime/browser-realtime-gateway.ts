@@ -3,7 +3,7 @@ import type {
   RealtimeConnection,
   RealtimeGateway,
 } from '../../application/ports/realtime-gateway'
-import { parseRealtimeFrame } from './realtime-parser'
+import { parseRealtimeFrame, UnknownRealtimeFrameError } from './realtime-parser'
 
 const UNAUTHORIZED_CLOSE = 4401
 const INVALID_PAYLOAD_CLOSE = 4400
@@ -25,7 +25,10 @@ export class BrowserRealtimeGateway implements RealtimeGateway {
           return
         }
         callbacks.onFrame(frame)
-      } catch {
+      } catch (error) {
+        // A newer server frame type is ignored; malformed known frames still
+        // close the connection fail-closed.
+        if (error instanceof UnknownRealtimeFrameError) return
         socket.close(INVALID_PAYLOAD_CLOSE, 'invalid frame')
       }
     })

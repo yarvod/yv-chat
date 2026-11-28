@@ -1,44 +1,39 @@
 # Текущий workplan
 
-## WP-153 — Стабильная доставка MLS: staged Commit, окно out-of-order, перехват pending
+## WP-154 — Надёжная установка звонков
 
 Статус: **реализовано локально, `make ci` проходит; коммит и rollout ожидаются**.
-Backlog: `BL-FIX-080`. Дефекты: `BUG-152`–`BUG-156`.
+Backlog: `BL-FIX-081`. Дефекты: `BUG-157`–`BUG-162`.
 
-1. Rust/OpenMLS v11: настроить `SenderRatchetConfiguration` для новых групп и
-   поднять сохранённую конфигурацию существующих групп через `set_configuration`
-   в state-changing операциях. Добавить `stageInitialMembers`,
-   `stageMembersUpdate`, `confirmPendingCommit`, `discardPendingCommit`; при
-   применении чужого Commit очищать свой pending Commit. Pending Commit переживает
-   seal/restore, v11 открывает snapshots v10. Пакет `/crypto/v11/`, v10 остаётся
-   rolling-compatibility asset.
-2. Frontend runtime/Worker: закрытые envelopes для stage/confirm/discard с тем же
-   durability barrier. Reconcile координатора: stage → checkpoint с базовой READY
-   generation → finalize → confirm. Вытеснение → discard → базовое READY состояние
-   → повторный reconcile. Crash recovery по сохранённому checkpoint. Старый
-   merge-нутый checkpoint вытесненной generation → `local-state-lost`.
-3. Frontend messaging: перешифрование outbox после 409 «conversation encryption is
-   not ready» с тем же `clientMessageId`; sync до flush в `poll()`; retention drain
-   с сохранённого курсора; сериализованная расшифровка чата по возрастанию sequence
-   и заполнение разрыва перед последней страницей; одна попытка расшифровки.
-4. Backend: подтверждённый лист перехватывает pending generation через
-   `CONVERSATION_CRYPTO_PENDING_TAKEOVER_SECONDS` (120 s по умолчанию);
-   вытесненный координатор получает `conversation_updated`.
+1. Backend: `CallStateConflictError` больше не закрывает WebSocket. Отправитель
+   получает существующий кадр: `call_ended reason="not_active"` для истёкшего или
+   завершённого звонка, `call_rejected reason="busy"` при встречном звонке,
+   переполнение ICE отбрасывается. Новые типы кадров и поля не добавляются: строгий
+   парсер старых клиентов закрыл бы сокет.
+2. Backend: повторный оффер с того же устройства завершает старый звонок
+   (`reason="replaced"`). Звонок, участник которого без живого сокета дольше grace,
+   завершается с `reason="connection_lost"`. Snapshot не отдаёт оффер, которому
+   осталось меньше 10 s.
+3. Frontend: realtime стартует до `messenger.load()`, после загрузки выполняется
+   catch-up. Операции call identity ждут инициализации криптомодуля с ограничением
+   по времени.
+4. Frontend: новые причины завершают звонок с понятным текстом; ошибка ICE-кандидата
+   не завершает звонок; `call_ended`/`call_rejected` ставятся в очередь до
+   переподключения; неизвестные типы кадров игнорируются; аудиозвонок показывает
+   «Соединяем…».
 
-Тесты: Rust (окно, апгрейд конфигурации, stage/confirm/discard, seal/restore,
-сценарий без раскола), release WASM v11 в Node, reconcile с fakes для вытеснения и
-crash recovery, outbox/drain/ordering, backend takeover и negative cases.
+Тесты: backend (ответы вместо закрытия сокета, replaced, connection_lost, snapshot,
+negative auth), frontend (ранний realtime, отложенная крипто-инициализация, причины,
+ICE, очередь terminal signals, парсер, текст overlay).
 
-Не входит: восстановление уже отколовшегося устройства без перелогина, звонки и UI
-загрузки (следующие workplans).
+Не входит: ICE restart при смене сети (нужна повторная signaling negotiation),
+стили и состояния загрузки чатов.
 
-Готовность: `make ci` проходит, v11 собран из exact toolchain, интеграционные тесты
-на release WASM v11 проходят. Проверка на физических устройствах после rollout.
+Готовность: `make ci` проходит. Проверка звонка из уведомления на двух физических
+устройствах и разных сетях после rollout.
 
-Результат локальной проверки: Rust 36/36, frontend 576/576 (83 файла, включая 7
-тестов на release WASM v11: staged confirm/discard, отказ без раскола, окно
-out-of-order, restore vault v10), backend 302 passed, 12 PostgreSQL integration
-tests пропущены без `TEST_DATABASE_URL`, production build, compose/deploy/docs
-checks. Остаток: импорт QR history (`SynchronizeDeviceHistory`) ещё не использует
-общий lock расшифровки; legacy-группы с `max_past_epochs = 0` по-прежнему зависят
-от drain; уже отколовшееся устройство восстанавливается только перелогином.
+Результат локальной проверки: backend 318 passed (12 PostgreSQL integration tests
+пропущены без `TEST_DATABASE_URL`), frontend 589/589, Rust 36/36, production build,
+compose/deploy/docs checks. Heartbeat sweep в живом процессе и реальные сети не
+проверялись; порядок запуска realtime в `ChatWorkspace` проверен тестом по исходнику,
+без монтирования компонента.

@@ -134,6 +134,110 @@ describe('shared authenticated device crypto session', () => {
   })
 })
 
+describe('call identity during device crypto startup', () => {
+  const callCommand = {
+    role: 'offer' as const,
+    conversationId,
+    callId: '9b1d6f5e-2f3c-4a8e-9d6a-1f2e3d4c5b6a',
+    callerUserId: coordinatorUserId,
+    callerDeviceId: coordinatorDeviceId,
+    calleeUserId: userId,
+    calleeDeviceId: null,
+    sdp: 'offer-sdp',
+    signature: new Uint8Array(64),
+  }
+
+  function setup(options: { restore?: () => Promise<typeof identity>, waitMs?: number } = {}) {
+    const registry: DeviceCryptoRegistryGateway = {
+      getCurrent: vi.fn(async () => ({
+        userId,
+        deviceId,
+        protocolVersion: 2,
+        credentialIdentity: identity.credentialIdentity,
+        signaturePublicKey: identity.signaturePublicKey,
+        fingerprint: identity.fingerprint,
+        initialKeyPackageRef: 'cd'.repeat(32),
+        createdAt: '2026-08-11T12:00:00Z',
+      })),
+      register: vi.fn(),
+    }
+    const packages: DeviceKeyPackageGateway = {
+      listInventory: vi.fn(async () => ({ deviceId, availableCount: 8 })),
+      replenish: vi.fn(),
+      claim: vi.fn(),
+    }
+    const conversations = {
+      getCurrent: vi.fn(),
+      listReadyAfter: vi.fn(),
+      begin: vi.fn(),
+      finalize: vi.fn(),
+      acknowledgeWelcome: vi.fn(),
+    } as unknown as ConversationCryptoGateway
+    const verifyCallBinding = vi.fn(async () => ({ verified: true as const }))
+    const gateway = {
+      provision: vi.fn(),
+      restore: vi.fn(options.restore ?? (async () => identity)),
+      checkpoint: vi.fn(),
+      validateKeyPackage: vi.fn(async () => ({ validated: true as const })),
+      generateKeyPackages: vi.fn(),
+      signCallBinding: vi.fn(async () => ({ signature: new Uint8Array(64) })),
+      verifyCallBinding,
+      deriveCallVerificationCode: vi.fn(async () => ({ code: '0000 0000 0000' })),
+      dispose: vi.fn(async () => undefined),
+    }
+    const session = new DeviceCryptoSession(
+      registry,
+      packages,
+      conversations,
+      new MemoryState(),
+      { create: () => crypto.randomUUID() },
+      () => gateway as unknown as ReturnType<ConstructorParameters<typeof DeviceCryptoSession>[5]>,
+      options.waitMs,
+    )
+    return { session, verifyCallBinding }
+  }
+
+  it('verifies an early call offer once device crypto finishes initializing', async () => {
+    const { session, verifyCallBinding } = setup()
+    const verification = session.verifyCallBinding(callCommand)
+    await Promise.resolve()
+    expect(verifyCallBinding).not.toHaveBeenCalled()
+
+    await session.initialize({ userId, deviceId })
+
+    await expect(verification).resolves.toEqual({ verified: true })
+    expect(verifyCallBinding).toHaveBeenCalledOnce()
+    await session.dispose()
+  })
+
+  it('fails closed when device crypto never becomes ready', async () => {
+    vi.useFakeTimers()
+    try {
+      const { session, verifyCallBinding } = setup({ waitMs: 20_000 })
+      const verification = session.verifyCallBinding(callCommand)
+      const assertion = expect(verification).rejects.toMatchObject({ code: 'not-provisioned' })
+      await vi.advanceTimersByTimeAsync(20_000)
+      await assertion
+      expect(verifyCallBinding).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects waiting call identity at once when initialization fails', async () => {
+    const { session, verifyCallBinding } = setup({
+      restore: async () => { throw new Error('storage unavailable') },
+    })
+    const verification = session.verifyCallBinding(callCommand)
+    const assertion = expect(verification).rejects.toThrow()
+
+    await expect(session.initialize({ userId, deviceId })).rejects.toThrow()
+
+    await assertion
+    expect(verifyCallBinding).not.toHaveBeenCalled()
+  })
+})
+
 function readyGeneration(): ConversationCryptoGeneration {
   return {
     generationId,

@@ -28,6 +28,7 @@ export class RealtimeSyncService {
   private resetEphemeral: (() => void) | null = null
   private onConnectionState: ((state: RealtimeConnectionState) => void) | null = null
   private onCall: ((frame: CallRealtimeFrame) => void) | null = null
+  private readonly connectedListeners = new Set<() => void>()
 
   constructor(
     private readonly gateway: RealtimeGateway,
@@ -84,6 +85,13 @@ export class RealtimeSyncService {
         onOpen: () => {
           this.reconnectAttempt = 0
           this.onConnectionState?.('connected')
+          for (const listener of [...this.connectedListeners]) {
+            try {
+              listener()
+            } catch {
+              // One listener must not prevent sync catch-up or other listeners.
+            }
+          }
           void this.requestCatchUp()
         },
         onFrame: frame => {
@@ -128,6 +136,20 @@ export class RealtimeSyncService {
 
   sendCallSignal(signal: OutgoingCallSignal): boolean {
     return this.connection?.sendCall(signal) ?? false
+  }
+
+  /**
+   * Notify every time a realtime connection opens (first connect and each
+   * reconnect). Listeners survive stop/start so a consumer may subscribe early.
+   */
+  onConnected(listener: () => void): () => void {
+    this.connectedListeners.add(listener)
+    return () => this.connectedListeners.delete(listener)
+  }
+
+  /** Request one serialized catch-up pass, e.g. after the initial load. */
+  catchUpNow(): Promise<void> {
+    return this.requestCatchUp()
   }
 
   private scheduleReconnect(): void {

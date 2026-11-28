@@ -1948,6 +1948,34 @@ user-level действием, но sibling devices получают terminal no
 ringing UI. Answer проигравшего device после first-answer race получает device-targeted
 `answered_elsewhere`, а не state conflict с закрытием всего WebSocket transport.
 
+`WP-154` распространяет это на все call-state conflicts: WebSocket закрывается только
+при ошибке авторизации (4403) или malformed payload (4400). Отправитель получает
+device-targeted существующий кадр: `call_ended reason="not_active"` на answer/ICE
+отсутствующего, истёкшего или завершённого звонка, `call_rejected reason="busy"` на
+offer при уже существующем звонке другого участника или отвеченном звонке,
+`call_rejected reason="conflict"` на чужой reused call ID. Лишние или
+несвоевременные ICE и поздние terminal signals отбрасываются без завершения звонка.
+Новые типы кадров и поля не вводятся: строгий parser старого клиента закрыл бы сокет;
+новые клиенты игнорируют неизвестный тип кадра.
+
+Повторный offer того же caller device завершает его прежний звонок
+(`reason="replaced"`). Coordinator считает живые сокеты устройств-участников; звонок,
+caller device которого (или отвеченный callee device) без сокета дольше
+`CALL_RINGING_DISCONNECT_GRACE_SECONDS` (20 s) при вызове либо
+`CALL_ACTIVE_DISCONNECT_GRACE_SECONDS` (45 s) после ответа, завершается с
+`reason="connection_lost"`. Истечение вызова и активного звонка тоже уведомляет
+стороны (`timeout`, `expired`). Очистка идёт при каждом сигнале и snapshot, а также
+на heartbeat каждого соединения; уведомления публикуются вне lock. Snapshot не
+отдаёт ringing offer, которому осталось меньше 10 s.
+
+Client открывает realtime до загрузки мессенджера и после неё выполняет один catch-up,
+поэтому оффер после холодного старта из уведомления приходит сразу. Call identity
+операции ждут инициализации `DeviceCryptoSession` до 20 s и затем fail-closed.
+`call_ended`/`call_rejected`, не отправленные из-за закрытого сокета, ждут в bounded
+очереди (8 звонков, TTL 60 s) и уходят при следующем open. Отказ одного
+`addIceCandidate` не завершает звонок. ICE restart при смене сети не реализован: он
+требует повторной signed offer/answer negotiation.
+
 Browser создаёт `RTCPeerConnection`, запрашивает только microphone с echo
 cancellation/noise suppression/auto gain и добавляет только audio tracks. WebRTC
 шифрует media стандартным DTLS-SRTP. При прямом пути audio идёт peer-to-peer; при

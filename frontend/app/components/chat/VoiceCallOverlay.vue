@@ -49,6 +49,17 @@ if (typeof document !== 'undefined') {
 const remoteVideoVisible = computed(() => (
   props.state.remoteVideoEnabled && !props.state.screenSharing
 ))
+// Most calls are audio-only: never promise video while the call is still
+// being set up. "Camera off" is only meaningful once the call is active.
+const videoPlaceholderText = computed((): string | null => {
+  switch (props.state.phase) {
+    case 'incoming': return 'Входящий звонок'
+    case 'outgoing': return 'Вызываем…'
+    case 'connecting': return 'Соединяем…'
+    case 'active': return 'Камера собеседника выключена'
+    default: return null
+  }
+})
 const canHideControls = computed(() => (
   props.state.phase === 'active'
   && remoteVideoVisible.value
@@ -257,9 +268,7 @@ function outputIcon(kind: VoiceCallAudioOutput['kind']): AppIconName {
         <small v-if="state.screenSharing">
           Видео собеседника скрыто, чтобы демонстрация экрана не зацикливалась
         </small>
-        <small v-else>
-          {{ state.phase === 'connecting' ? 'Устанавливаем защищённое видео…' : 'Камера собеседника выключена' }}
-        </small>
+        <small v-else-if="videoPlaceholderText">{{ videoPlaceholderText }}</small>
       </div>
       <video
         v-if="state.cameraEnabled && !state.screenSharing"

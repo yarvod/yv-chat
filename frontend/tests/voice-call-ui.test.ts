@@ -487,4 +487,37 @@ describe('voice call presentation', () => {
       workspace.indexOf('<div v-else class="workspace-main">'),
     )
   })
+
+  it('never promises video while an audio call is still being set up', () => {
+    const connecting = mountOverlay({ phase: 'connecting', remoteVideoEnabled: false })
+    const placeholder = connecting.get('.voice-call__video-placeholder').text()
+    expect(placeholder).toContain('Соединяем…')
+    expect(placeholder).not.toContain('видео')
+    connecting.unmount()
+
+    const active = mountOverlay({ phase: 'active', remoteVideoEnabled: false })
+    expect(active.get('.voice-call__video-placeholder').text()).toContain('Камера собеседника выключена')
+    active.unmount()
+
+    const incoming = mountOverlay({ phase: 'incoming', remoteVideoEnabled: false })
+    expect(incoming.get('.voice-call__video-placeholder').text()).not.toContain('Камера собеседника выключена')
+    incoming.unmount()
+  })
+
+  it('opens realtime before the messenger load and ends calls before stopping it', () => {
+    const workspace = readFileSync(
+      resolve(process.cwd(), 'app/components/chat/ChatWorkspace.vue'),
+      'utf8',
+    )
+    const mounted = workspace.slice(
+      workspace.indexOf('onMounted(async () => {'),
+      workspace.indexOf('watch(\n  () => [route.query.conversation'),
+    )
+    expect(mounted.indexOf('realtime.start(')).toBeGreaterThan(-1)
+    expect(mounted.indexOf('unsubscribeCalls = calls.subscribe')).toBeLessThan(mounted.indexOf('realtime.start('))
+    expect(mounted.indexOf('realtime.start(')).toBeLessThan(mounted.indexOf('await messenger.load('))
+    expect(mounted.indexOf('await messenger.load(')).toBeLessThan(mounted.indexOf('await realtime.catchUpNow()'))
+    const unmount = workspace.slice(workspace.indexOf('onBeforeUnmount(() => {'))
+    expect(unmount.indexOf('calls.dispose()')).toBeLessThan(unmount.indexOf('realtime.stop()'))
+  })
 })

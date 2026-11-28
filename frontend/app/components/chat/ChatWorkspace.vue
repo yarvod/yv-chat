@@ -285,9 +285,6 @@ async function closeConversation(): Promise<void> {
 onMounted(async () => {
   const requestedConversation = selectedConversationId(route.query.conversation)
   const requestedMessage = selectedMessageId(route.query.message)
-  await messenger.load(requestedConversation, requestedMessage)
-  await applyRouteSelection()
-  routeSelectionReady = true
   unsubscribeTyping = typing.subscribe(indicators => {
     typingIndicators.value = indicators
   })
@@ -295,6 +292,10 @@ onMounted(async () => {
     presenceIndicators.value = indicators
   })
   unsubscribeCalls = calls.subscribe(state => { callState.value = state })
+  // Realtime opens before the (potentially long) messenger load: a cold start
+  // from an incoming-call notification must receive the offer snapshot while
+  // the call still rings. Sync catch-up is a no-op during loading and runs once
+  // after load below, so no durable event is lost.
   realtime.start(
     messenger.poll,
     () => emit('sessionExpired'),
@@ -311,6 +312,10 @@ onMounted(async () => {
     },
     frame => { void calls.apply(frame).catch(() => calls.hangup()) },
   )
+  await messenger.load(requestedConversation, requestedMessage)
+  await applyRouteSelection()
+  routeSelectionReady = true
+  await realtime.catchUpNow()
 })
 
 watch(
@@ -347,8 +352,10 @@ onBeforeUnmount(() => {
   unsubscribePresence?.()
   unsubscribeCalls?.()
   presence.clear()
-  realtime.stop()
+  // End an ongoing call while the socket is still open so the server receives
+  // call_ended/call_rejected instead of keeping a stale call.
   calls.dispose()
+  realtime.stop()
 })
 </script>
 

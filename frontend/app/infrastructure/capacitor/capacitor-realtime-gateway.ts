@@ -6,7 +6,7 @@ import type {
   RealtimeConnection,
   RealtimeGateway,
 } from '../../application/ports/realtime-gateway'
-import { parseRealtimeFrame } from '../realtime/realtime-parser'
+import { parseRealtimeFrame, UnknownRealtimeFrameError } from '../realtime/realtime-parser'
 
 interface NativeRealtimeOpenEvent {
   connectionId: number
@@ -87,7 +87,8 @@ export class CapacitorRealtimeGateway implements RealtimeGateway {
               return
             }
             callbacks.onFrame(frame)
-          } catch {
+          } catch (error) {
+            if (error instanceof UnknownRealtimeFrameError) return
             if (ended) return
             ended = true
             open = false

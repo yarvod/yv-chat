@@ -22,6 +22,18 @@ const CALL_TYPES = new Set([
   'call_ended',
 ] as const)
 
+/**
+ * A well-formed frame whose `type` this client does not know. A newer server may
+ * add frame types before every installed client is updated, so gateways ignore
+ * it instead of tearing down the connection. Known types stay strictly checked.
+ */
+export class UnknownRealtimeFrameError extends ApplicationError {
+  constructor() {
+    super(200, 'invalid-response', 'unknown realtime frame')
+    this.name = 'UnknownRealtimeFrameError'
+  }
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new ApplicationError(200, 'invalid-response', 'invalid realtime frame')
@@ -154,7 +166,7 @@ export function parseRealtimeFrame(value: unknown): RealtimeFrame {
     }
   }
   if (!DURABLE_TYPES.has(type as DurableRealtimeEventType)) {
-    throw new ApplicationError(200, 'invalid-response', 'unknown realtime frame')
+    throw new UnknownRealtimeFrameError()
   }
   const messageId = frame.message_id
   if (messageId !== null && (typeof messageId !== 'string' || messageId.length === 0)) {

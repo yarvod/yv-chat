@@ -238,6 +238,9 @@ async def _receive_client_frames(
                 await _revalidate(websocket, principal)
                 await calls.execute(command)
             except (ConversationNotFoundError, CallStateConflictError):
+                # Call-state conflicts are answered with a call frame to this
+                # device by the coordinator; only authorization failures (not a
+                # member, not a direct conversation, revoked device) reach here.
                 await websocket.close(code=FORBIDDEN_CLOSE)
                 return
             except SessionNotAuthenticatedError:
@@ -348,6 +351,7 @@ async def _monitor_connection(
     settings: AppSettings,
     heartbeat_state: HeartbeatState,
     send_lock: asyncio.Lock,
+    calls: VoiceCallCoordinator,
 ) -> None:
     heartbeat_interval = settings.realtime_heartbeat_seconds
     validation_interval = settings.realtime_revalidation_seconds
@@ -369,6 +373,10 @@ async def _monitor_connection(
                 return
             async with send_lock:
                 await websocket.send_json({"type": "ping"})
+            # Every live connection periodically ends calls whose participant
+            # vanished without a hangup, so the remaining side is told and the
+            # conversation is free for a new call.
+            await calls.sweep()
             next_heartbeat = now + heartbeat_interval
 
 
@@ -396,32 +404,36 @@ async def realtime_notifications(
         user_id=principal.user_id,
         session_id=principal.session_id,
     )
-    send_lock = asyncio.Lock()
-    heartbeat_state = HeartbeatState(monotonic())
-    if subscription.became_online:
-        await _publish_presence(websocket, principal, True)
-    await websocket.send_json({"type": "hello"})
-    for payload in await _presence_snapshot(websocket, principal):
-        await websocket.send_json(payload)
-    for notification in await calls.snapshot(
-        user_id=principal.user_id,
-        device_id=principal.device_id,
-    ):
-        await websocket.send_json(_notification_payload(notification))
-    tasks = {
-        asyncio.create_task(_send_notifications(websocket, subscription, send_lock, principal)),
-        asyncio.create_task(_receive_client_frames(websocket, heartbeat_state, principal, calls)),
-        asyncio.create_task(
-            _monitor_connection(
-                websocket,
-                principal,
-                settings,
-                heartbeat_state,
-                send_lock,
-            )
-        ),
-    }
+    await calls.device_connected(device_id=principal.device_id)
     try:
+        send_lock = asyncio.Lock()
+        heartbeat_state = HeartbeatState(monotonic())
+        if subscription.became_online:
+            await _publish_presence(websocket, principal, True)
+        await websocket.send_json({"type": "hello"})
+        for payload in await _presence_snapshot(websocket, principal):
+            await websocket.send_json(payload)
+        for notification in await calls.snapshot(
+            user_id=principal.user_id,
+            device_id=principal.device_id,
+        ):
+            await websocket.send_json(_notification_payload(notification))
+        tasks = {
+            asyncio.create_task(_send_notifications(websocket, subscription, send_lock, principal)),
+            asyncio.create_task(
+                _receive_client_frames(websocket, heartbeat_state, principal, calls)
+            ),
+            asyncio.create_task(
+                _monitor_connection(
+                    websocket,
+                    principal,
+                    settings,
+                    heartbeat_state,
+                    send_lock,
+                    calls,
+                )
+            ),
+        }
         _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()
@@ -434,6 +446,7 @@ async def realtime_notifications(
             ):
                 await task
     finally:
+        await calls.device_disconnected(device_id=principal.device_id)
         became_offline = await hub.unsubscribe(subscription)
         if became_offline:
             await _publish_presence(websocket, principal, False)

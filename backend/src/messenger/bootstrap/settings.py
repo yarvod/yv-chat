@@ -93,6 +93,8 @@ class AppSettings(BaseSettings):
     call_turn_urls: list[str] = Field(default_factory=list)
     call_turn_shared_secret: SecretStr | None = None
     call_turn_credential_ttl_seconds: int = Field(default=3_600, ge=300, le=86_400)
+    call_ringing_disconnect_grace_seconds: int = Field(default=20, ge=5, le=60)
+    call_active_disconnect_grace_seconds: int = Field(default=45, ge=10, le=600)
     vapid_public_key: str | None = None
     vapid_private_key: SecretStr | None = None
     vapid_contact: str | None = None

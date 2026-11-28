@@ -6,6 +6,7 @@ from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
@@ -13,7 +14,8 @@ from starlette.websockets import WebSocketDisconnect
 from messenger.application.sessions.authenticate import AuthenticateSessionResult
 from messenger.domain.entities import Conversation, User
 from messenger.presentation.http.realtime import _parse_call_signal
-from tests.test_auth_http import NOW, PASSWORD, build_test_application
+from tests.application.fakes import IdentityState
+from tests.test_auth_http import NOW, PASSWORD, MutableClock, build_test_application
 
 
 def login(client: TestClient) -> None:
@@ -596,3 +598,161 @@ def test_busy_callee_device_does_not_block_another_device_answer() -> None:
                 }
             )
             assert receive_type(bob_tablet_socket, "call_ended")["reason"] == "hangup"
+
+
+CALL_FRAME_KEYS = {
+    "type",
+    "version",
+    "event_id",
+    "conversation_id",
+    "call_id",
+    "actor_user_id",
+    "actor_device_id",
+    "sdp",
+    "candidate",
+    "reason",
+    "identity_signature",
+}
+
+
+def direct_call_fixture() -> tuple[FastAPI, IdentityState, MutableClock, User, User, Conversation]:
+    application, state, clock = build_test_application()
+    alice = next(user for user in state.users.values() if user.username == "alice")
+    bob = User.create(username="bob", display_name="Bob", now=clock.instant)
+    state.users[bob.id] = bob
+    state.password_hashes[bob.id] = "$argon2id$fake-hash"
+    conversation = Conversation.create_direct(
+        created_by=alice.id,
+        other_user_id=bob.id,
+        now=clock.instant,
+    )
+    state.conversations[conversation.id] = conversation
+    return application, state, clock, alice, bob, conversation
+
+
+def offer_frame(conversation: Conversation, call_id: UUID) -> dict[str, object]:
+    return {
+        "type": "call_offer",
+        "version": 2,
+        "conversation_id": str(conversation.id),
+        "call_id": str(call_id),
+        "sdp": "v=0\r\n",
+        "identity_signature": "a" * 128,
+    }
+
+
+def test_call_state_conflicts_reply_to_sender_and_keep_the_socket_open() -> None:
+    application, _, _, _, _, conversation = direct_call_fixture()
+    with (
+        TestClient(application, base_url="https://test") as alice_client,
+        TestClient(application, base_url="https://test") as bob_client,
+    ):
+        login_as(alice_client, "alice")
+        login_as(bob_client, "bob")
+        with (
+            alice_client.websocket_connect(
+                "/api/v1/realtime",
+                headers=authenticated_headers(alice_client),
+            ) as alice_socket,
+            bob_client.websocket_connect(
+                "/api/v1/realtime",
+                headers=authenticated_headers(bob_client),
+            ) as bob_socket,
+        ):
+            assert alice_socket.receive_json() == {"type": "hello"}
+            assert bob_socket.receive_json() == {"type": "hello"}
+            missing_call = uuid4()
+            bob_socket.send_json(
+                {
+                    "type": "ice_candidate",
+                    "version": 2,
+                    "conversation_id": str(conversation.id),
+                    "call_id": str(missing_call),
+                    "candidate": '{"candidate":"candidate:late"}',
+                }
+            )
+            not_active = receive_type(bob_socket, "call_ended")
+            assert set(not_active) == CALL_FRAME_KEYS
+            assert not_active["call_id"] == str(missing_call)
+            assert not_active["reason"] == "not_active"
+
+            alice_call = uuid4()
+            alice_socket.send_json(offer_frame(conversation, alice_call))
+            assert receive_type(bob_socket, "call_offer")["call_id"] == str(alice_call)
+
+            glare_call = uuid4()
+            bob_socket.send_json(offer_frame(conversation, glare_call))
+            busy = receive_type(bob_socket, "call_rejected")
+            assert set(busy) == CALL_FRAME_KEYS
+            assert busy["call_id"] == str(glare_call)
+            assert busy["reason"] == "busy"
+
+            # The same socket still carries the answer for the surviving call.
+            bob_socket.send_json(
+                {
+                    "type": "call_answer",
+                    "version": 2,
+                    "conversation_id": str(conversation.id),
+                    "call_id": str(alice_call),
+                    "sdp": "v=0\r\na=answer",
+                    "identity_signature": "b" * 128,
+                }
+            )
+            assert receive_type(alice_socket, "call_answer")["call_id"] == str(alice_call)
+
+
+def test_outsider_call_signal_still_closes_the_socket() -> None:
+    application, state, clock, _, _, conversation = direct_call_fixture()
+    mallory = User.create(username="mallory", display_name="Mallory", now=clock.instant)
+    state.users[mallory.id] = mallory
+    state.password_hashes[mallory.id] = "$argon2id$fake-hash"
+    with TestClient(application, base_url="https://test") as mallory_client:
+        login_as(mallory_client, "mallory")
+        with mallory_client.websocket_connect(
+            "/api/v1/realtime",
+            headers=authenticated_headers(mallory_client),
+        ) as mallory_socket:
+            assert mallory_socket.receive_json() == {"type": "hello"}
+            mallory_socket.send_json(offer_frame(conversation, uuid4()))
+            with pytest.raises(WebSocketDisconnect) as forbidden:
+                for _ in range(8):
+                    mallory_socket.receive_json()
+            assert forbidden.value.code == 4403
+
+
+def test_disconnected_caller_frees_the_conversation_and_notifies_the_callee() -> None:
+    application, _, clock, _, _, conversation = direct_call_fixture()
+    with (
+        TestClient(application, base_url="https://test") as alice_client,
+        TestClient(application, base_url="https://test") as bob_client,
+    ):
+        login_as(alice_client, "alice")
+        login_as(bob_client, "bob")
+        call_id = uuid4()
+        with alice_client.websocket_connect(
+            "/api/v1/realtime",
+            headers=authenticated_headers(alice_client),
+        ) as alice_socket:
+            assert alice_socket.receive_json() == {"type": "hello"}
+            alice_socket.send_json(offer_frame(conversation, call_id))
+            # Round-trip a second frame so the offer was processed before closing.
+            alice_socket.send_json({"type": "pong"})
+        clock.instant += timedelta(seconds=21)
+
+        with bob_client.websocket_connect(
+            "/api/v1/realtime",
+            headers=authenticated_headers(bob_client),
+        ) as bob_socket:
+            assert bob_socket.receive_json() == {"type": "hello"}
+            lost = receive_type(bob_socket, "call_ended")
+            assert lost["call_id"] == str(call_id)
+            assert lost["reason"] == "connection_lost"
+
+            bob_call = uuid4()
+            bob_socket.send_json(offer_frame(conversation, bob_call))
+            with alice_client.websocket_connect(
+                "/api/v1/realtime",
+                headers=authenticated_headers(alice_client),
+            ) as alice_again:
+                assert alice_again.receive_json() == {"type": "hello"}
+                assert receive_type(alice_again, "call_offer")["call_id"] == str(bob_call)

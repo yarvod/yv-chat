@@ -1,5 +1,7 @@
 """Single-process realtime hub bindings."""
 
+from datetime import timedelta
+
 from dishka import Provider, Scope, provide
 
 from messenger.application.calls import VoiceCallCoordinator
@@ -35,6 +37,7 @@ class RealtimeProvider(Provider):
     @provide(scope=Scope.APP)
     def calls(
         self,
+        settings: AppSettings,
         unit_of_work: MessagingUnitOfWorkFactory,
         clock: Clock,
         realtime_notifier: CallSignalNotifier,
@@ -45,4 +48,10 @@ class RealtimeProvider(Provider):
             clock=clock,
             realtime_notifier=realtime_notifier,
             push_notifier=push_notifier,
+            ringing_disconnect_grace=timedelta(
+                seconds=settings.call_ringing_disconnect_grace_seconds
+            ),
+            active_disconnect_grace=timedelta(
+                seconds=settings.call_active_disconnect_grace_seconds
+            ),
         )
