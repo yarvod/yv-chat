@@ -435,7 +435,11 @@ The manually maintained production ingress must preserve this application contra
   `/var/www/yv-chat/current/` tree;
 - the device-pairing route accepts the bounded encrypted history envelope (currently
   `704k`) while the overall body limit remains compatible with application media limits;
-- camera/microphone permissions, CSP, rate limits and TLS policy are reviewed manually.
+- camera/microphone permissions, CSP, rate limits and TLS policy are reviewed manually;
+- before call rooms (ADR-0007, `BL-086`) are enabled for users, the exact location
+  `/api/v1/call-rooms/join` gets its own small per-IP `limit_req` zone (local mirror:
+  10 requests/minute, burst 5) and a `4k` body limit. It is the public guest entry and
+  must not share the general API budget.
 
 Browser cookies, Service Worker, IndexedDB and E2EE device state remain origin-scoped:
 signing in on the second domain creates a separate browser session/device and does not

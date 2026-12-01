@@ -2,6 +2,12 @@
 
 from messenger.domain.entities.activation_token import ActivationToken
 from messenger.domain.entities.attachment import Attachment, AttachmentMediaKind
+from messenger.domain.entities.call_room import (
+    MAX_CALL_ROOM_PARTICIPANTS,
+    MIN_CALL_ROOM_PARTICIPANTS,
+    CallRoom,
+    CallRoomGuest,
+)
 from messenger.domain.entities.conversation import (
     Conversation,
     ConversationMember,
@@ -45,6 +51,10 @@ __all__ = [
     "ActivationToken",
     "Attachment",
     "AttachmentMediaKind",
+    "CallRoom",
+    "CallRoomGuest",
+    "MAX_CALL_ROOM_PARTICIPANTS",
+    "MIN_CALL_ROOM_PARTICIPANTS",
     "Conversation",
     "ConversationCryptoBlockReason",
     "ConversationCryptoGeneration",

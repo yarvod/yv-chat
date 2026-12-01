@@ -6,6 +6,7 @@ from dishka import Provider, Scope, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from messenger.application.ports.attachments import AttachmentUnitOfWorkFactory
+from messenger.application.ports.call_rooms import CallRoomUnitOfWorkFactory
 from messenger.application.ports.conversation_crypto import ConversationCryptoUnitOfWorkFactory
 from messenger.application.ports.conversations import ConversationUnitOfWorkFactory
 from messenger.application.ports.device_crypto import DeviceCryptoUnitOfWorkFactory
@@ -17,6 +18,7 @@ from messenger.bootstrap.settings import AppSettings
 from messenger.infrastructure.persistence.attachment_uow import (
     SqlAlchemyAttachmentUnitOfWorkFactory,
 )
+from messenger.infrastructure.persistence.call_room_uow import SqlAlchemyCallRoomUnitOfWorkFactory
 from messenger.infrastructure.persistence.conversation_crypto_uow import (
     SqlAlchemyConversationCryptoUnitOfWorkFactory,
 )
@@ -108,3 +110,10 @@ class PersistenceProvider(Provider):
         session_factory: async_sessionmaker[AsyncSession],
     ) -> PushUnitOfWorkFactory:
         return SqlAlchemyPushUnitOfWorkFactory(session_factory)
+
+    @provide(scope=Scope.APP)
+    def call_room_unit_of_work_factory(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> CallRoomUnitOfWorkFactory:
+        return SqlAlchemyCallRoomUnitOfWorkFactory(session_factory)

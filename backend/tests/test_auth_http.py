@@ -36,6 +36,7 @@ from messenger.application.attachments.cleanup import CleanupExpiredAttachments
 from messenger.application.attachments.download import DownloadGroupAttachment
 from messenger.application.attachments.policy import AttachmentPolicy
 from messenger.application.attachments.upload import UploadGroupAttachment
+from messenger.application.call_rooms.policy import CallRoomPolicy
 from messenger.application.calls import VoiceCallCoordinator
 from messenger.application.conversation_crypto import (
     AcknowledgeConversationCryptoWelcome,
@@ -112,6 +113,8 @@ from messenger.application.messaging.retention import MessageRetentionPolicy
 from messenger.application.messaging.send_message import SendOpaqueMessage
 from messenger.application.ports.activation_secrets import ActivationSecretService
 from messenger.application.ports.attachments import AttachmentUnitOfWorkFactory
+from messenger.application.ports.call_room_secrets import CallRoomSecretService
+from messenger.application.ports.call_rooms import CallRoomUnitOfWorkFactory
 from messenger.application.ports.clock import Clock
 from messenger.application.ports.conversation_crypto import ConversationCryptoUnitOfWorkFactory
 from messenger.application.ports.conversations import ConversationUnitOfWorkFactory
@@ -140,6 +143,7 @@ from messenger.application.sessions.validate_active import ValidateActiveSession
 from messenger.application.sync import SyncPolicy
 from messenger.application.sync.list_events import ListSyncEvents
 from messenger.bootstrap.app import create_app
+from messenger.bootstrap.providers.call_rooms import CallRoomUseCaseProvider
 from messenger.bootstrap.settings import AppEnvironment, AppSettings
 from messenger.domain.entities import Conversation, Device, Message, Session, User
 from messenger.infrastructure.auth.password_reset_secrets import (
@@ -148,6 +152,7 @@ from messenger.infrastructure.auth.password_reset_secrets import (
 from messenger.infrastructure.realtime import InMemoryRealtimeHub
 from tests.application.fakes import (
     FakeAttachmentUnitOfWorkFactory,
+    FakeCallRoomUnitOfWorkFactory,
     FakeConversationCryptoUnitOfWorkFactory,
     FakeConversationUnitOfWorkFactory,
     FakeDeviceCryptoUnitOfWorkFactory,
@@ -160,6 +165,7 @@ from tests.application.fakes import (
     IdentityState,
     RecordingPushNotifier,
     SequentialActivationSecrets,
+    SequentialCallRoomSecrets,
 )
 
 # Keep cookie expiry in the future for the real httpx cookie jar while every
@@ -199,6 +205,7 @@ class HttpTestProvider(Provider):
         messaging_unit_of_work: MessagingUnitOfWorkFactory,
         attachment_unit_of_work: AttachmentUnitOfWorkFactory,
         sync_unit_of_work: SyncUnitOfWorkFactory,
+        call_room_unit_of_work: CallRoomUnitOfWorkFactory,
         clock: Clock,
         passwords: PasswordHasher,
         credentials: SessionCredentialService,
@@ -214,6 +221,7 @@ class HttpTestProvider(Provider):
         self._attachment_unit_of_work = attachment_unit_of_work
         self._media_storage = FakeMediaStorage()
         self._sync_unit_of_work = sync_unit_of_work
+        self._call_room_unit_of_work = call_room_unit_of_work
         self._clock = clock
         self._passwords = passwords
         self._credentials = credentials
@@ -255,6 +263,18 @@ class HttpTestProvider(Provider):
     @provide(scope=Scope.APP)
     def sync_unit_of_work(self) -> SyncUnitOfWorkFactory:
         return self._sync_unit_of_work
+
+    @provide(scope=Scope.APP)
+    def call_room_unit_of_work(self) -> CallRoomUnitOfWorkFactory:
+        return self._call_room_unit_of_work
+
+    @provide(scope=Scope.APP)
+    def call_room_secrets(self) -> CallRoomSecretService:
+        return SequentialCallRoomSecrets()
+
+    @provide(scope=Scope.APP)
+    def call_room_policy(self) -> CallRoomPolicy:
+        return CallRoomPolicy()
 
     @provide(scope=Scope.APP)
     def message_policy(self) -> MessageEnvelopePolicy:
@@ -514,11 +534,13 @@ def build_test_application(
             messaging_unit_of_work=FakeMessagingUnitOfWorkFactory(state),
             attachment_unit_of_work=FakeAttachmentUnitOfWorkFactory(state),
             sync_unit_of_work=FakeSyncUnitOfWorkFactory(state),
+            call_room_unit_of_work=FakeCallRoomUnitOfWorkFactory(state),
             clock=clock,
             passwords=passwords,
             credentials=credentials,
             activation_secrets=SequentialActivationSecrets(),
         ),
+        CallRoomUseCaseProvider(),
         FastapiProvider(),
     )
     return create_app(settings, container=container), state, clock

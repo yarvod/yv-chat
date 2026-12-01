@@ -1,0 +1,122 @@
+# ADR-0007: Link-based call rooms with guest access
+
+Status: accepted for local implementation (`BL-086`; first slice `WP-155`)
+
+## Context
+
+Current calls are one-to-one calls inside a `direct` conversation. Both parties are
+active accounts with owned devices, and ADR-0005 binds each WebRTC DTLS fingerprint to
+an MLS device leaf, so a compromised signaling relay cannot silently replace an
+endpoint.
+
+The owner of an account needs a persistent link that anyone, registered or not, can
+open to join a call. A guest may arrive before the owner, the owner may reload or lose
+the network, and the room must survive that. The same building blocks should later
+support group calls in group conversations without rewriting the direct-call path.
+
+Guests have no account, no device row and no MLS leaf. ADR-0005 verification is
+therefore impossible for them, and guest access is a new unauthenticated entry point
+next to a product without public registration.
+
+## Decision
+
+### Two modules: durable room, ephemeral call
+
+- `call_rooms` stores the durable entry point and its settings in PostgreSQL.
+- `call_sessions` (later slice) keeps the live call in memory of the single backend
+  process: who is present, who waits, per-join generation and relay of signaling.
+  The coordinator knows nothing about rooms, owners or the database. Use cases decide
+  who may enter and pass an admitted or waiting principal and a participant limit.
+- The existing `VoiceCallCoordinator`, signaling v2 and `/api/v1/realtime` frames do
+  not change. Old clients close their socket on unknown frame types, so rooms never
+  add frames to that socket. Rooms get their own WebSocket.
+
+Commands that change durable state (create, settings, rotate link, delete, revoke and,
+later, admit/remove/end) are cookie-authenticated HTTP with exact `Origin` and CSRF.
+Presence changes and WebRTC signaling flow over the room WebSocket.
+
+### Room
+
+A room has an owner, an optional title, the SHA-256 digest of its link secret, a
+monotonic `link_version`, `max_participants` (2..4, also a database CHECK), an optional
+expiry and timestamps. The title is server-visible metadata, not message content; the
+UI says so.
+
+The owner enters through the authenticated session and never needs the link. A
+deactivated owner makes the room unusable: joining and guest-access lookup require an
+active owner.
+
+### Link
+
+- The link is `/call#<secret>` with a 256-bit URL-safe random secret. Only its SHA-256
+  digest is stored. The secret is returned once on create and on rotation.
+- The secret lives after `#`, so browsers do not send it to the server, logs or
+  referrers. The guest page reads it once, clears the address bar and posts it in an
+  HTTPS body. Query-string credentials stay forbidden.
+- Rotation increments `link_version`. The old link stops working for new joins. An
+  explicit flag also revokes every guest who entered with an older version.
+
+### Guest access
+
+- A guest is a separate principal, never a `User` or `Device`. Joining stores a guest
+  row with a bounded display name and the SHA-256 digest of a fresh 256-bit access
+  credential.
+- The credential is sent only as `__Host-yv_call_guest` with `Secure`, `HttpOnly`,
+  `SameSite=Strict`, `Path=/` and no `Domain`. One guest cookie per browser: joining
+  another room replaces it.
+- Access lifetime is bounded (default 12 hours) and never exceeds the room expiry.
+- In v1 approval is mandatory: a new guest waits until the owner admits them.
+  Admission persists until revocation, room deletion, a revoking rotation or expiry,
+  so a reload or backend restart does not require a second approval.
+- The guest credential reaches only room-scoped guest endpoints and, later, the room
+  socket. It never authorizes `/api/v1/realtime`, users, conversations, messages,
+  sync, push or attachments. TURN credentials are issued only after admission.
+- Registered users who open the link enter as guests in v1. Their display name is
+  self-asserted, like any guest's.
+
+### Call security
+
+Room calls use browser WebRTC DTLS-SRTP only. There is no MLS endpoint binding and no
+comparison code. The UI must label room calls "connection encrypted, participant not
+verified" and must never present them as E2EE. Stronger options (a second secret in
+the link fragment, or MLS group keys with SFrame) need their own ADR and threat model;
+this ADR does not invent a protocol.
+
+### Abuse and resource bounds
+
+- Per-owner room limit, per-room pending-guest limit and exact `Origin` on join.
+- A dedicated per-IP Nginx rate limit on `/api/v1/call-rooms/join`.
+- Joins lock the room row, so concurrent joins cannot exceed the pending limit.
+- Guests do not exchange media without the owner present (later slice), so a leaked
+  link cannot turn the server's TURN relay into a free call service.
+
+### Retention
+
+The existing cleanup process deletes expired guest rows and expired rooms. Deleting a
+room cascades its guests. No call content, SDP or history is persisted.
+
+### Extension path
+
+- The session core addresses signaling by session-scoped `participant_id` and per-join
+  generation, never by caller/callee. Two people use one link; four in mesh use six;
+  an SFU later uses participant-to-server links.
+- The call scope is a closed union: `RoomScope` now, `ConversationScope` later for
+  group calls. A group call adds a `JoinGroupCall` use case that checks membership and
+  reuses the coordinator, socket protocol and client media services.
+- Trust is per peer link: rooms are always unverified; a later group mesh may verify
+  pairs that share a direct MLS conversation. Direct calls may later move onto the same
+  core with ADR-0005 verification. More than four participants requires an SFU and a
+  separate decision.
+
+## Consequences
+
+- A compromised server or signaling relay can man-in-the-middle a room call. Guests
+  are told the participant is not verified.
+- A leaked link lets strangers request entry; approval, revocation and rotation bound
+  the damage.
+- The server learns the room title, guest display names, timing and IP metadata.
+  Guest rows expire and are deleted.
+- Rooms are a new public surface. Join is rate limited, constant-shape on failure and
+  checked before any expensive work.
+- Two call coordinators coexist until direct calls migrate. This is deliberate,
+  temporary debt with a defined removal path.

@@ -2,6 +2,8 @@
 
 from messenger.domain.entities import (
     ActivationToken,
+    CallRoom,
+    CallRoomGuest,
     Device,
     DeviceCryptoIdentity,
     DeviceKeyPackage,
@@ -17,6 +19,8 @@ from messenger.domain.entities import (
 )
 from messenger.infrastructure.persistence.models import (
     ActivationTokenModel,
+    CallRoomGuestModel,
+    CallRoomModel,
     DeviceCryptoIdentityModel,
     DeviceKeyPackageModel,
     DeviceModel,
@@ -175,4 +179,32 @@ def map_security_event(model: SecurityEventModel) -> SecurityEvent:
         expires_at=model.expires_at,
         actor_session_id=model.actor_session_id,
         target_device_id=model.target_device_id,
+    )
+
+
+def map_call_room(model: CallRoomModel) -> CallRoom:
+    return CallRoom(
+        id=model.id,
+        owner_user_id=model.owner_user_id,
+        title=model.title,
+        link_secret_hash=model.link_secret_hash,
+        link_version=model.link_version,
+        max_participants=model.max_participants,
+        created_at=model.created_at,
+        updated_at=model.updated_at,
+        expires_at=model.expires_at,
+    )
+
+
+def map_call_room_guest(model: CallRoomGuestModel) -> CallRoomGuest:
+    return CallRoomGuest(
+        id=model.id,
+        room_id=model.room_id,
+        access_hash=model.access_hash,
+        display_name=model.display_name,
+        link_version=model.link_version,
+        created_at=model.created_at,
+        expires_at=model.expires_at,
+        admitted_at=model.admitted_at,
+        revoked_at=model.revoked_at,
     )

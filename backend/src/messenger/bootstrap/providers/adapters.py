@@ -3,11 +3,13 @@
 from dishka import Provider, Scope, provide
 
 from messenger.application.ports.activation_secrets import ActivationSecretService
+from messenger.application.ports.call_room_secrets import CallRoomSecretService
 from messenger.application.ports.clock import Clock
 from messenger.application.ports.password_reset_secrets import PasswordResetSecretService
 from messenger.application.ports.passwords import PasswordHasher
 from messenger.application.ports.session_credentials import SessionCredentialService
 from messenger.infrastructure.auth.activation_secrets import SecureActivationSecretService
+from messenger.infrastructure.auth.call_room_secrets import SecureCallRoomSecretService
 from messenger.infrastructure.auth.password_reset_secrets import (
     SecurePasswordResetSecretService,
 )
@@ -38,3 +40,7 @@ class SecurityAdapterProvider(Provider):
     @provide(scope=Scope.APP)
     def session_credentials(self) -> SessionCredentialService:
         return SecureSessionCredentialService()
+
+    @provide(scope=Scope.APP)
+    def call_room_secrets(self) -> CallRoomSecretService:
+        return SecureCallRoomSecretService()

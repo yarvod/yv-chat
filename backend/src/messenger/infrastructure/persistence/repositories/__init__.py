@@ -6,6 +6,10 @@ from messenger.infrastructure.persistence.repositories.activation_tokens import 
 from messenger.infrastructure.persistence.repositories.attachments import (
     SqlAlchemyAttachmentRepository,
 )
+from messenger.infrastructure.persistence.repositories.call_rooms import (
+    SqlAlchemyCallRoomGuestRepository,
+    SqlAlchemyCallRoomRepository,
+)
 from messenger.infrastructure.persistence.repositories.conversation_crypto import (
     SqlAlchemyConversationCryptoGenerationRepository,
     SqlAlchemyConversationCryptoRequiredDeviceRepository,
@@ -57,6 +61,8 @@ from messenger.infrastructure.persistence.repositories.users import SqlAlchemyUs
 __all__ = [
     "SqlAlchemyActivationTokenRepository",
     "SqlAlchemyAttachmentRepository",
+    "SqlAlchemyCallRoomGuestRepository",
+    "SqlAlchemyCallRoomRepository",
     "SqlAlchemyConversationRepository",
     "SqlAlchemyConversationCryptoGenerationRepository",
     "SqlAlchemyConversationCryptoRequiredDeviceRepository",

@@ -21,6 +21,8 @@ def test_persistence_metadata_contains_expected_tables() -> None:
     assert set(Base.metadata.tables) == {
         "activation_tokens",
         "attachments",
+        "call_room_guests",
+        "call_rooms",
         "conversation_members",
         "conversation_delivery_states",
         "conversation_crypto_generations",
@@ -359,3 +361,58 @@ def test_delivery_state_schema_is_device_scoped_and_monotonic() -> None:
     }
     assert "ck_conversation_delivery_states_last_delivered_sequence_positive" in check_names
     assert "ix_delivery_states_conversation" in {index.name for index in delivery_states.indexes}
+
+
+def test_call_room_schema_stores_only_digests_and_bounded_metadata() -> None:
+    rooms = Base.metadata.tables["call_rooms"]
+    guests = Base.metadata.tables["call_room_guests"]
+    room_checks = {
+        constraint.name
+        for constraint in rooms.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    guest_checks = {
+        constraint.name
+        for constraint in guests.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    guest_foreign_keys = [
+        constraint
+        for constraint in guests.constraints
+        if isinstance(constraint, ForeignKeyConstraint)
+    ]
+
+    assert set(rooms.columns.keys()) == {
+        "created_at",
+        "expires_at",
+        "id",
+        "link_secret_hash",
+        "link_version",
+        "max_participants",
+        "owner_user_id",
+        "title",
+        "updated_at",
+    }
+    assert set(guests.columns.keys()) == {
+        "access_hash",
+        "admitted_at",
+        "created_at",
+        "display_name",
+        "expires_at",
+        "id",
+        "link_version",
+        "revoked_at",
+        "room_id",
+    }
+    assert not (set(rooms.columns.keys()) | set(guests.columns.keys())) & FORBIDDEN_COLUMNS
+    assert {
+        "ck_call_rooms_link_secret_hash_length",
+        "ck_call_rooms_max_participants_range",
+        "ck_call_rooms_expires_after_created",
+    }.issubset(room_checks)
+    assert {
+        "ck_call_room_guests_access_hash_length",
+        "ck_call_room_guests_display_name_length",
+        "ck_call_room_guests_expires_after_created",
+    }.issubset(guest_checks)
+    assert [constraint.ondelete for constraint in guest_foreign_keys] == ["CASCADE"]

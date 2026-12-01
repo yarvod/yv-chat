@@ -14,6 +14,12 @@ from messenger.application.ports.attachments import (
     AttachmentRepository,
     AttachmentUnitOfWork,
 )
+from messenger.application.ports.call_room_secrets import GeneratedCallRoomSecret
+from messenger.application.ports.call_rooms import (
+    CallRoomGuestRepository,
+    CallRoomRepository,
+    CallRoomUnitOfWork,
+)
 from messenger.application.ports.conversation_crypto import (
     ConversationCryptoGenerationRepository,
     ConversationCryptoRequiredDeviceRepository,
@@ -71,6 +77,8 @@ from messenger.application.sync.events import SyncStreamPage
 from messenger.domain.entities import (
     ActivationToken,
     Attachment,
+    CallRoom,
+    CallRoomGuest,
     Conversation,
     ConversationCryptoGeneration,
     ConversationCryptoRequiredDevice,
@@ -132,6 +140,8 @@ class IdentityState:
     read_states: dict[tuple[UUID, UUID], ConversationReadState] = field(default_factory=dict)
     sync_events: list[SyncEvent] = field(default_factory=list)
     sync_cursors: dict[UUID, int] = field(default_factory=dict)
+    call_rooms: dict[UUID, CallRoom] = field(default_factory=dict)
+    call_room_guests: dict[UUID, CallRoomGuest] = field(default_factory=dict)
     commits: int = 0
 
 
@@ -1906,3 +1916,182 @@ class FakePasswordHasher:
             and bool(self.hashed_passwords)
             and password == self.hashed_passwords[-1]
         )
+
+
+class FakeCallRoomRepository:
+    def __init__(self, state: IdentityState) -> None:
+        self._state = state
+
+    async def add(self, room: CallRoom) -> None:
+        self._state.call_rooms[room.id] = room
+
+    async def get_by_id(self, room_id: UUID, *, for_update: bool = False) -> CallRoom | None:
+        del for_update
+        return self._state.call_rooms.get(room_id)
+
+    async def get_by_link_hash_for_update(self, link_secret_hash: str) -> CallRoom | None:
+        return next(
+            (
+                room
+                for room in self._state.call_rooms.values()
+                if room.link_secret_hash == link_secret_hash
+            ),
+            None,
+        )
+
+    async def list_by_owner(self, owner_user_id: UUID) -> list[CallRoom]:
+        return sorted(
+            (
+                room
+                for room in self._state.call_rooms.values()
+                if room.owner_user_id == owner_user_id
+            ),
+            key=lambda room: (room.created_at, room.id),
+            reverse=True,
+        )
+
+    async def count_by_owner(self, owner_user_id: UUID) -> int:
+        return len(await self.list_by_owner(owner_user_id))
+
+    async def update(self, room: CallRoom) -> None:
+        if room.id not in self._state.call_rooms:
+            raise RuntimeError("locked call room disappeared")
+        self._state.call_rooms[room.id] = room
+
+    async def delete(self, room_id: UUID) -> None:
+        self._state.call_rooms.pop(room_id, None)
+        for guest_id in [
+            guest.id for guest in self._state.call_room_guests.values() if guest.room_id == room_id
+        ]:
+            del self._state.call_room_guests[guest_id]
+
+    async def delete_expired(self, *, now: datetime, limit: int) -> int:
+        expired = sorted(
+            (
+                room
+                for room in self._state.call_rooms.values()
+                if room.expires_at is not None and room.expires_at <= now
+            ),
+            key=lambda room: (room.expires_at, room.id),
+        )[:limit]
+        for room in expired:
+            await self.delete(room.id)
+        return len(expired)
+
+
+class FakeCallRoomGuestRepository:
+    def __init__(self, state: IdentityState) -> None:
+        self._state = state
+
+    async def add(self, guest: CallRoomGuest) -> None:
+        self._state.call_room_guests[guest.id] = guest
+
+    async def get_by_access_hash(self, access_hash: str) -> CallRoomGuest | None:
+        return next(
+            (
+                guest
+                for guest in self._state.call_room_guests.values()
+                if guest.access_hash == access_hash
+            ),
+            None,
+        )
+
+    async def get_by_id_for_update(self, guest_id: UUID) -> CallRoomGuest | None:
+        return self._state.call_room_guests.get(guest_id)
+
+    async def list_active_by_room(
+        self,
+        room_id: UUID,
+        *,
+        now: datetime,
+    ) -> list[CallRoomGuest]:
+        return sorted(
+            (
+                guest
+                for guest in self._state.call_room_guests.values()
+                if guest.room_id == room_id and guest.is_active(now)
+            ),
+            key=lambda guest: (guest.created_at, guest.id),
+        )
+
+    async def count_active_waiting(self, room_id: UUID, *, now: datetime) -> int:
+        return sum(
+            1 for guest in await self.list_active_by_room(room_id, now=now) if not guest.is_admitted
+        )
+
+    async def update(self, guest: CallRoomGuest) -> None:
+        if guest.id not in self._state.call_room_guests:
+            raise RuntimeError("locked call room guest disappeared")
+        self._state.call_room_guests[guest.id] = guest
+
+    async def revoke_before_link_version(
+        self,
+        room_id: UUID,
+        *,
+        link_version: int,
+        now: datetime,
+    ) -> int:
+        revoked = 0
+        for guest in list(self._state.call_room_guests.values()):
+            if (
+                guest.room_id == room_id
+                and guest.link_version < link_version
+                and guest.revoked_at is None
+            ):
+                self._state.call_room_guests[guest.id] = guest.revoke(now)
+                revoked += 1
+        return revoked
+
+    async def delete_expired(self, *, now: datetime, limit: int) -> int:
+        expired = sorted(
+            (guest for guest in self._state.call_room_guests.values() if guest.expires_at <= now),
+            key=lambda guest: (guest.expires_at, guest.id),
+        )[:limit]
+        for guest in expired:
+            del self._state.call_room_guests[guest.id]
+        return len(expired)
+
+
+class FakeCallRoomUnitOfWork:
+    def __init__(self, state: IdentityState) -> None:
+        self._state = state
+        self.users: UserRepository = FakeUserRepository(state)
+        self.rooms: CallRoomRepository = FakeCallRoomRepository(state)
+        self.guests: CallRoomGuestRepository = FakeCallRoomGuestRepository(state)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        del exc_type, exc_value, traceback
+
+    async def commit(self) -> None:
+        self._state.commits += 1
+
+
+class FakeCallRoomUnitOfWorkFactory:
+    def __init__(self, state: IdentityState) -> None:
+        self._state = state
+
+    def __call__(self) -> CallRoomUnitOfWork:
+        return FakeCallRoomUnitOfWork(self._state)
+
+
+class SequentialCallRoomSecrets:
+    """Deterministic unique link and guest credentials."""
+
+    def __init__(self) -> None:
+        self.generated_plaintexts: list[str] = []
+
+    def generate(self) -> GeneratedCallRoomSecret:
+        plaintext = f"call-room-secret-{len(self.generated_plaintexts) + 1:032d}"
+        self.generated_plaintexts.append(plaintext)
+        return GeneratedCallRoomSecret(plaintext=plaintext, digest=self.digest(plaintext))
+
+    def digest(self, plaintext: str) -> str:
+        return hashlib.sha256(plaintext.encode()).hexdigest()

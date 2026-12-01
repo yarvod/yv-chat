@@ -2178,6 +2178,45 @@ focus и возвращает предыдущий connected element при unmo
 Reduced-motion отключает fade transition. Это не новый remote screen signal:
 прозрачный idle viewing применяется и к входящему camera video, и к screen share.
 
+### Комнаты звонков по ссылке (ADR-0007)
+
+`BL-086` добавляет комнаты рядом с direct-звонками, не меняя `VoiceCallCoordinator`,
+signaling v2 и кадры `/api/v1/realtime`. Две части разделены:
+
+```text
+call_rooms     durable вход и настройки (PostgreSQL)
+call_sessions  живой звонок: присутствие, ожидание, сигналинг (память одного процесса)
+```
+
+Координатор живого звонка не знает про комнаты, владельцев и базу: допуск решают use
+cases и передают ему участника и лимит. Команды, меняющие durable состояние, идут
+через HTTP с exact `Origin` и CSRF; присутствие и WebRTC-сигналинг — через отдельный
+WebSocket комнаты (следующий slice).
+
+`WP-155` реализует durable часть. `call_rooms` хранит владельца, необязательное
+название (метаданные, видимые серверу), SHA-256 секрета ссылки, `link_version`,
+`max_participants` 2..4 (CHECK) и необязательный срок. `call_room_guests` хранит
+гостевой доступ: имя 1..40 без управляющих/format-символов, digest 256-битного
+credential, версию ссылки, срок, `admitted_at`, `revoked_at`; удаление комнаты
+каскадирует гостей.
+
+Ссылка — `/call#<secret>`: секрет только во fragment и в HTTPS body
+`POST /api/v1/call-rooms/join` (exact `Origin`, отдельный Nginx rate limit). Вход
+блокирует строку комнаты, поэтому лимит ожидающих гостей держится при конкуренции.
+Гость получает только `__Host-yv_call_guest` (`Secure`, `HttpOnly`,
+`SameSite=Strict`, `Path=/`); этот credential не принимается ни одним endpoint
+мессенджера, только `GET /api/v1/call-rooms/guest-access` и будущим сокетом комнаты.
+Повторный вход по ссылке с живым доступом той же комнаты возвращает того же гостя,
+сохраняя одобрение. Неверная, перевыпущенная, просроченная ссылка или неактивный
+владелец дают одинаковый ответ. Перевыпуск увеличивает `link_version`, по флагу
+отзывает гостей старых версий. Чужая комната неотличима от несуществующей.
+
+Срок гостя не превышает срок комнаты; просроченные гостевые доступы и комнаты удаляет
+существующий cleanup-процесс пакетами. Звонки в комнатах — только DTLS-SRTP без
+MLS-привязки: UI обязан писать «собеседник не проверен» и не называть их E2EE.
+Групповые звонки позже добавляются как `ConversationScope` поверх того же
+координатора; больше 4 участников требует SFU и отдельного решения.
+
 ## 15. Security и trust boundaries
 
 Никогда не логировать passwords, activation/session credentials, Authorization headers, private keys, plaintext messages или decrypted attachments. Structured logs используют opaque IDs, sizes и event types.

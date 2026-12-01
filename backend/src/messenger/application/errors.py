@@ -207,3 +207,27 @@ class InvalidDeliverySequenceError(ApplicationError):
 
 class PushSubscriptionConflictError(ApplicationError):
     """A browser push endpoint is already bound to another device."""
+
+
+class CallRoomNotFoundError(ApplicationError):
+    """The room does not exist or does not belong to the current account."""
+
+
+class CallRoomLimitError(ApplicationError):
+    """The owner already has the maximum number of rooms."""
+
+
+class InvalidCallRoomLinkError(ApplicationError):
+    """A room link is unknown, rotated, expired or its owner is unavailable."""
+
+
+class CallRoomGuestLimitError(ApplicationError):
+    """The room already has the maximum number of guests waiting for approval."""
+
+
+class CallRoomGuestNotFoundError(ApplicationError):
+    """The guest access does not exist in the owner's room."""
+
+
+class CallRoomGuestAccessDeniedError(ApplicationError):
+    """A guest credential is unknown, revoked, expired or its room is unusable."""

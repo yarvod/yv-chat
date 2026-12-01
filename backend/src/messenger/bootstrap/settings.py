@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from messenger.application.accounts.password_reset_policy import PasswordResetPolicy
 from messenger.application.attachments.policy import AttachmentPolicy
+from messenger.application.call_rooms.policy import CallRoomPolicy
 from messenger.application.conversation_crypto.policy import ConversationCryptoPolicy
 from messenger.application.device_pairings.policy import DevicePairingPolicy
 from messenger.application.messaging.retention import MessageRetentionPolicy
@@ -95,6 +96,10 @@ class AppSettings(BaseSettings):
     call_turn_credential_ttl_seconds: int = Field(default=3_600, ge=300, le=86_400)
     call_ringing_disconnect_grace_seconds: int = Field(default=20, ge=5, le=60)
     call_active_disconnect_grace_seconds: int = Field(default=45, ge=10, le=600)
+    call_room_guest_cookie_name: str = Field(default="__Host-yv_call_guest", pattern=r"^__Host-")
+    call_room_guest_access_ttl_seconds: int = Field(default=43_200, ge=600, le=604_800)
+    call_room_max_rooms_per_owner: int = Field(default=20, ge=1, le=100)
+    call_room_max_waiting_guests: int = Field(default=10, ge=1, le=50)
     vapid_public_key: str | None = None
     vapid_private_key: SecretStr | None = None
     vapid_contact: str | None = None
@@ -332,6 +337,16 @@ class AppSettings(BaseSettings):
     def password_reset_policy(self) -> PasswordResetPolicy:
         """Build the bounded password-reset credential policy."""
         return PasswordResetPolicy(ttl=timedelta(seconds=self.password_reset_token_ttl_seconds))
+
+    @property
+    def call_room_policy(self) -> CallRoomPolicy:
+        """Build call-room lifetime and resource bounds."""
+        return CallRoomPolicy(
+            guest_access_ttl=timedelta(seconds=self.call_room_guest_access_ttl_seconds),
+            max_rooms_per_owner=self.call_room_max_rooms_per_owner,
+            max_waiting_guests_per_room=self.call_room_max_waiting_guests,
+            cleanup_batch_size=self.message_cleanup_batch_size,
+        )
 
     @property
     def session_policy(self) -> SessionPolicy:

@@ -5,6 +5,7 @@ from datetime import timedelta
 from dishka import Provider, Scope, provide
 
 from messenger.application.accounts.password_reset_policy import PasswordResetPolicy
+from messenger.application.call_rooms.policy import CallRoomPolicy
 from messenger.application.security_events.policy import SecurityEventPolicy
 from messenger.application.sessions.policy import SessionPolicy
 from messenger.bootstrap.settings import AppSettings
@@ -36,3 +37,7 @@ class SettingsProvider(Provider):
     @provide(scope=Scope.APP)
     def password_reset_policy(self, settings: AppSettings) -> PasswordResetPolicy:
         return settings.password_reset_policy
+
+    @provide(scope=Scope.APP)
+    def call_room_policy(self, settings: AppSettings) -> CallRoomPolicy:
+        return settings.call_room_policy
