@@ -100,6 +100,11 @@ class AppSettings(BaseSettings):
     call_room_guest_access_ttl_seconds: int = Field(default=43_200, ge=600, le=604_800)
     call_room_max_rooms_per_owner: int = Field(default=20, ge=1, le=100)
     call_room_max_waiting_guests: int = Field(default=10, ge=1, le=50)
+    call_room_heartbeat_seconds: int = Field(default=10, ge=5, le=60)
+    call_room_disconnect_grace_seconds: int = Field(default=45, ge=10, le=600)
+    call_room_lone_guest_timeout_seconds: int = Field(default=1_800, ge=60, le=86_400)
+    call_room_revalidation_seconds: int = Field(default=30, ge=5, le=300)
+    call_room_queue_size: int = Field(default=64, ge=8, le=1_024)
     vapid_public_key: str | None = None
     vapid_private_key: SecretStr | None = None
     vapid_contact: str | None = None

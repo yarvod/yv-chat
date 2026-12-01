@@ -100,6 +100,56 @@ this ADR does not invent a protocol.
 The existing cleanup process deletes expired guest rows and expired rooms. Deleting a
 room cascades its guests. No call content, SDP or history is persisted.
 
+### Room session protocol v1
+
+Socket: `/api/v1/call-sessions/rooms/{room_id}`. The room id is routing data, not a
+credential. Exact `Origin` and authorization happen before accept: the owner by the
+session cookie, otherwise a guest by the guest cookie of this room. Later scopes use
+sibling paths (`/api/v1/call-sessions/conversations/{id}`) with the same frames.
+
+Participants:
+
+- `participant_id` is random per live call and stable across reconnects inside the
+  disconnect grace; it never equals a user, device or guest id. Each connection gets
+  a new monotonic `generation`.
+- A new connection of the same participant (owner account or guest access) replaces
+  the old one, which receives `removed` (`replaced`) and close `4409`.
+- Guest statuses: `waiting_approval`, `waiting_seat` (approved, room full),
+  `joined`. The owner's seat is always reserved, so guests fill at most
+  `max_participants - 1` seats; a freed seat goes to the oldest approved waiting guest.
+- A joined participant who disconnects stays for the grace period
+  (`participant_reconnecting`), then leaves (`participant_left`, `connection_lost`).
+  A waiting guest who disconnects is dropped immediately.
+- Guests without the owner for longer than the lone-guest timeout are removed
+  (`host_timeout`) but keep their durable approval.
+
+Server frames: `session_state` (own view and status; joined participants only for a
+joined receiver; the waiting list only for the owner), `participant_joined`,
+`participant_reconnecting`, `participant_left`, `waiting_changed` (owner only),
+`signal`, `removed` (followed by close), `ping`.
+
+Client frames: `signal {to, to_generation, kind, payload}` with kind `offer`,
+`answer` or `ice`, `leave`, `pong`.
+
+Signaling rules: the server stamps `from` and `from_generation`; it relays only
+between joined, connected participants of one room, drops frames whose
+`to_generation` is stale, and drops guest-to-guest frames while the owner is not
+connected. For each pair the participant with the higher generation sends the offer,
+so whoever (re)joined later starts negotiation. Payload size and per-connection signal
+rate are bounded.
+
+Owner commands stay HTTP with CSRF: admit a guest, revoke a guest, end the call
+(revokes every active guest access), rotate with revocation, delete the room. Durable
+changes commit first; live participants are updated after commit.
+
+ICE configuration for rooms is a separate endpoint for the owner and approved guests
+with a short-lived TURN credential, so the direct-call configuration endpoint stays
+unchanged.
+
+Close codes: `4400` invalid frame, `4401` no valid credential for the room, `4403`
+origin, `4408` heartbeat timeout, `4409` replaced, `4410` removed or ended, `4429`
+signal rate exceeded.
+
 ### Extension path
 
 - The session core addresses signaling by session-scoped `participant_id` and per-join

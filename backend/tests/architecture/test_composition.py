@@ -13,9 +13,12 @@ from messenger.application.accounts.reset_password import ResetPasswordWithToken
 from messenger.application.accounts.security_reset import SecurityReset
 from messenger.application.accounts.update_profile import UpdateCurrentProfile
 from messenger.application.accounts.update_user import UpdateManagedUser
+from messenger.application.call_rooms.admit_guest import AdmitCallRoomGuest
+from messenger.application.call_rooms.authorize_entry import AuthorizeCallRoomEntry
 from messenger.application.call_rooms.cleanup import CleanupCallRooms
 from messenger.application.call_rooms.create import CreateCallRoom
 from messenger.application.call_rooms.delete import DeleteCallRoom
+from messenger.application.call_rooms.end_session import EndCallRoomSession
 from messenger.application.call_rooms.get_guest_access import GetCallRoomGuestAccess
 from messenger.application.call_rooms.join_by_link import JoinCallRoomByLink
 from messenger.application.call_rooms.list_guests import ListCallRoomGuests
@@ -23,6 +26,7 @@ from messenger.application.call_rooms.list_mine import ListMyCallRooms
 from messenger.application.call_rooms.revoke_guest import RevokeCallRoomGuest
 from messenger.application.call_rooms.rotate_link import RotateCallRoomLink
 from messenger.application.call_rooms.update_settings import UpdateCallRoomSettings
+from messenger.application.call_sessions.coordinator import CallRoomSessionCoordinator
 from messenger.application.conversation_crypto import (
     AcknowledgeConversationCryptoWelcome,
     BeginConversationCrypto,
@@ -63,6 +67,7 @@ from messenger.application.messaging.list_message_history import ListMessageHist
 from messenger.application.messaging.list_messages import ListMessages
 from messenger.application.messaging.send_message import SendOpaqueMessage
 from messenger.application.ports.call_rooms import CallRoomUnitOfWorkFactory
+from messenger.application.ports.call_sessions import CallRoomConnectionHub
 from messenger.application.ports.conversation_crypto import ConversationCryptoUnitOfWorkFactory
 from messenger.application.ports.conversations import ConversationUnitOfWorkFactory
 from messenger.application.ports.messages import MessagingUnitOfWorkFactory
@@ -151,6 +156,9 @@ async def test_production_graph_resolves_every_application_operation() -> None:
         JoinCallRoomByLink,
         GetCallRoomGuestAccess,
         CleanupCallRooms,
+        AdmitCallRoomGuest,
+        EndCallRoomSession,
+        AuthorizeCallRoomEntry,
     )
 
     try:
@@ -166,6 +174,9 @@ async def test_production_graph_resolves_every_application_operation() -> None:
             sync_unit_of_work = await request_container.get(SyncUnitOfWorkFactory)
             push_unit_of_work = await request_container.get(PushUnitOfWorkFactory)
             call_room_unit_of_work = await request_container.get(CallRoomUnitOfWorkFactory)
+            first_coordinator = await request_container.get(CallRoomSessionCoordinator)
+            second_coordinator = await request_container.get(CallRoomSessionCoordinator)
+            call_room_hub = await request_container.get(CallRoomConnectionHub)
     finally:
         await container.close()
 
@@ -176,3 +187,5 @@ async def test_production_graph_resolves_every_application_operation() -> None:
     assert sync_unit_of_work() is not None
     assert push_unit_of_work() is not None
     assert call_room_unit_of_work() is not None
+    assert first_coordinator is second_coordinator
+    assert call_room_hub is not None

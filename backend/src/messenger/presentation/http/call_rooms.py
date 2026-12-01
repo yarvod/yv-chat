@@ -1,6 +1,10 @@
-"""Call-room owner settings and guest link-entry transport."""
+"""Call-room owner settings, guest link entry and room ICE configuration."""
 
+import hmac
+from base64 import b64encode
 from datetime import datetime
+from hashlib import sha1
+from time import time
 from typing import Literal
 from uuid import UUID
 
@@ -9,6 +13,14 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field
 
+from messenger.application.call_rooms.admit_guest import (
+    AdmitCallRoomGuest,
+    AdmitCallRoomGuestCommand,
+)
+from messenger.application.call_rooms.authorize_entry import (
+    AuthorizeCallRoomEntry,
+    AuthorizeCallRoomEntryQuery,
+)
 from messenger.application.call_rooms.create import CreateCallRoom, CreateCallRoomCommand
 from messenger.application.call_rooms.delete import DeleteCallRoom, DeleteCallRoomCommand
 from messenger.application.call_rooms.dto import (
@@ -16,6 +28,10 @@ from messenger.application.call_rooms.dto import (
     CallRoomView,
     CallRoomWithLink,
     GuestAccessView,
+)
+from messenger.application.call_rooms.end_session import (
+    EndCallRoomSession,
+    EndCallRoomSessionCommand,
 )
 from messenger.application.call_rooms.get_guest_access import (
     GetCallRoomGuestAccess,
@@ -43,6 +59,7 @@ from messenger.application.call_rooms.update_settings import (
     UpdateCallRoomSettingsCommand,
 )
 from messenger.application.errors import (
+    CallRoomEntryDeniedError,
     CallRoomGuestAccessDeniedError,
     CallRoomGuestLimitError,
     CallRoomGuestNotFoundError,
@@ -437,4 +454,140 @@ async def revoke_call_room_guest(
     except SessionNotAuthenticatedError as error:
         raise _unauthorized() from error
     except (CallRoomNotFoundError, CallRoomGuestNotFoundError) as error:
+        raise _not_found() from error
+
+
+class RoomIceServerResponse(BaseModel):
+    urls: list[str]
+    username: str | None = None
+    credential: str | None = None
+
+
+class RoomIceConfigResponse(BaseModel):
+    enabled: bool
+    media_encryption: Literal["DTLS-SRTP"]
+    participant_verification: Literal["none"]
+    ice_servers: list[RoomIceServerResponse]
+
+
+async def _optional_session_user_id(
+    request: Request,
+    response: Response,
+    settings: AppSettings,
+    authenticate_session: AuthenticateSession,
+) -> UUID | None:
+    if request.cookies.get(settings.session_cookie_name) is None:
+        return None
+    try:
+        principal = await authenticate_request(request, response, settings, authenticate_session)
+    except HTTPException:
+        return None
+    return principal.user_id
+
+
+def _room_ice_servers(settings: AppSettings, turn_label: str) -> list[RoomIceServerResponse]:
+    servers: list[RoomIceServerResponse] = []
+    if settings.call_stun_urls:
+        servers.append(RoomIceServerResponse(urls=settings.call_stun_urls))
+    if settings.call_turn_urls:
+        secret = settings.call_turn_shared_secret
+        if secret is None:
+            raise RuntimeError("TURN shared secret is unavailable")
+        username = f"{int(time()) + settings.call_turn_credential_ttl_seconds}:{turn_label}"
+        digest = hmac.new(
+            secret.get_secret_value().encode("utf-8"),
+            username.encode("utf-8"),
+            sha1,
+        ).digest()
+        servers.append(
+            RoomIceServerResponse(
+                urls=settings.call_turn_urls,
+                username=username,
+                credential=b64encode(digest).decode("ascii"),
+            )
+        )
+    return servers
+
+
+@router.get("/{room_id}/ice-config", response_model=RoomIceConfigResponse)
+async def get_room_ice_config(
+    room_id: UUID,
+    request: Request,
+    response: Response,
+    settings: FromDishka[AppSettings],
+    authenticate_session: FromDishka[AuthenticateSession],
+    use_case: FromDishka[AuthorizeCallRoomEntry],
+) -> RoomIceConfigResponse:
+    """Only the owner and approved guests of this room get relay credentials."""
+    user_id = await _optional_session_user_id(request, response, settings, authenticate_session)
+    try:
+        entry = await use_case.execute(
+            AuthorizeCallRoomEntryQuery(
+                room_id=room_id,
+                user_id=user_id,
+                guest_access_credential=request.cookies.get(settings.call_room_guest_cookie_name),
+                require_approved=True,
+            )
+        )
+    except CallRoomEntryDeniedError as error:
+        raise _unauthorized() from error
+    turn_label = "room-" + entry.identity.replace(":", "-")
+    return RoomIceConfigResponse(
+        enabled=settings.calls_enabled,
+        media_encryption="DTLS-SRTP",
+        participant_verification="none",
+        ice_servers=_room_ice_servers(settings, turn_label) if settings.calls_enabled else [],
+    )
+
+
+@router.post("/{room_id}/guests/{guest_id}/admit", response_model=CallRoomGuestResponse)
+async def admit_call_room_guest(
+    room_id: UUID,
+    guest_id: UUID,
+    request: Request,
+    response: Response,
+    settings: FromDishka[AppSettings],
+    authenticate_session: FromDishka[AuthenticateSession],
+    use_case: FromDishka[AdmitCallRoomGuest],
+) -> CallRoomGuestResponse:
+    require_csrf(request, settings)
+    principal = await authenticate_request(request, response, settings, authenticate_session)
+    try:
+        guest = await use_case.execute(
+            AdmitCallRoomGuestCommand(
+                actor_user_id=principal.user_id,
+                room_id=room_id,
+                guest_id=guest_id,
+            )
+        )
+    except SessionNotAuthenticatedError as error:
+        raise _unauthorized() from error
+    except (CallRoomNotFoundError, CallRoomGuestNotFoundError) as error:
+        raise _not_found() from error
+    except DomainValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="guest access is not active",
+        ) from error
+    return _guest_response(guest)
+
+
+@router.post("/{room_id}/end", status_code=status.HTTP_204_NO_CONTENT)
+async def end_call_room_session(
+    room_id: UUID,
+    request: Request,
+    response: Response,
+    settings: FromDishka[AppSettings],
+    authenticate_session: FromDishka[AuthenticateSession],
+    use_case: FromDishka[EndCallRoomSession],
+) -> None:
+    require_csrf(request, settings)
+    principal = await authenticate_request(request, response, settings, authenticate_session)
+    try:
+        await use_case.execute(
+            EndCallRoomSessionCommand(actor_user_id=principal.user_id, room_id=room_id)
+        )
+    except SessionNotAuthenticatedError as error:
+        raise _unauthorized() from error
+    except CallRoomNotFoundError as error:
         raise _not_found() from error

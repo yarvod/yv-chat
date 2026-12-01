@@ -143,7 +143,10 @@ from messenger.application.sessions.validate_active import ValidateActiveSession
 from messenger.application.sync import SyncPolicy
 from messenger.application.sync.list_events import ListSyncEvents
 from messenger.bootstrap.app import create_app
-from messenger.bootstrap.providers.call_rooms import CallRoomUseCaseProvider
+from messenger.bootstrap.providers.call_rooms import (
+    CallRoomSessionProvider,
+    CallRoomUseCaseProvider,
+)
 from messenger.bootstrap.settings import AppEnvironment, AppSettings
 from messenger.domain.entities import Conversation, Device, Message, Session, User
 from messenger.infrastructure.auth.password_reset_secrets import (
@@ -541,6 +544,7 @@ def build_test_application(
             activation_secrets=SequentialActivationSecrets(),
         ),
         CallRoomUseCaseProvider(),
+        CallRoomSessionProvider(),
         FastapiProvider(),
     )
     return create_app(settings, container=container), state, clock

@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from messenger.domain.entities import CallRoom, CallRoomGuest
@@ -173,18 +173,28 @@ class SqlAlchemyCallRoomGuestRepository:
         *,
         link_version: int,
         now: datetime,
-    ) -> int:
+    ) -> list[UUID]:
+        return await self._revoke(
+            now,
+            CallRoomGuestModel.room_id == room_id,
+            CallRoomGuestModel.link_version < link_version,
+        )
+
+    async def revoke_active(self, room_id: UUID, *, now: datetime) -> list[UUID]:
+        return await self._revoke(
+            now,
+            CallRoomGuestModel.room_id == room_id,
+            CallRoomGuestModel.expires_at > now,
+        )
+
+    async def _revoke(self, now: datetime, *conditions: ColumnElement[bool]) -> list[UUID]:
         result = await self._session.execute(
             update(CallRoomGuestModel)
-            .where(
-                CallRoomGuestModel.room_id == room_id,
-                CallRoomGuestModel.link_version < link_version,
-                CallRoomGuestModel.revoked_at.is_(None),
-            )
+            .where(CallRoomGuestModel.revoked_at.is_(None), *conditions)
             .values(revoked_at=func.greatest(now, CallRoomGuestModel.created_at))
             .returning(CallRoomGuestModel.id)
         )
-        return len(result.all())
+        return list(result.scalars().all())
 
     async def delete_expired(self, *, now: datetime, limit: int) -> int:
         expired_ids = (

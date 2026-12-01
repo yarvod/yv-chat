@@ -24,6 +24,7 @@ from messenger.application.call_rooms.rotate_link import (
     RotateCallRoomLink,
     RotateCallRoomLinkCommand,
 )
+from messenger.application.call_sessions.coordinator import CallRoomSessionCoordinator
 from messenger.application.errors import (
     CallRoomGuestAccessDeniedError,
     CallRoomGuestLimitError,
@@ -38,6 +39,7 @@ from messenger.infrastructure.persistence.models import (
     UserModel,
 )
 from messenger.infrastructure.persistence.repositories import SqlAlchemyUserRepository
+from tests.application.fakes import RecordingCallRoomPublisher
 from tests.test_auth_http import MutableClock
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -57,6 +59,7 @@ async def test_call_room_lifecycle_against_postgresql() -> None:
     clock = MutableClock(NOW)
     secrets = SecureCallRoomSecretService()
     policy = CallRoomPolicy(max_waiting_guests_per_room=1)
+    sessions = CallRoomSessionCoordinator(clock=clock, publisher=RecordingCallRoomPublisher())
     owner = User.create(username=f"rooms-{uuid4().hex[:12]}", display_name="Owner", now=NOW)
 
     try:
@@ -95,7 +98,9 @@ async def test_call_room_lifecycle_against_postgresql() -> None:
             )
         assert stored_hash == secrets.digest(grants[0].access_credential)
 
-        await RotateCallRoomLink(unit_of_work=unit_of_work, clock=clock, secrets=secrets).execute(
+        await RotateCallRoomLink(
+            unit_of_work=unit_of_work, clock=clock, secrets=secrets, sessions=sessions
+        ).execute(
             RotateCallRoomLinkCommand(
                 actor_user_id=owner.id,
                 room_id=room_id,
@@ -113,7 +118,7 @@ async def test_call_room_lifecycle_against_postgresql() -> None:
         ).execute()
         assert cleaned.deleted_guests >= 1
 
-        await DeleteCallRoom(unit_of_work=unit_of_work).execute(
+        await DeleteCallRoom(unit_of_work=unit_of_work, sessions=sessions).execute(
             DeleteCallRoomCommand(actor_user_id=owner.id, room_id=room_id)
         )
         async with session_factory() as session:

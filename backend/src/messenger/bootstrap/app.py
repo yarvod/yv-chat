@@ -15,6 +15,7 @@ from messenger.presentation.http.admin_users import router as admin_users_router
 from messenger.presentation.http.attachments import router as attachments_router
 from messenger.presentation.http.auth import router as auth_router
 from messenger.presentation.http.call_rooms import router as call_rooms_router
+from messenger.presentation.http.call_sessions import router as call_sessions_router
 from messenger.presentation.http.calls import router as calls_router
 from messenger.presentation.http.conversation_crypto import router as conversation_crypto_router
 from messenger.presentation.http.conversations import router as conversations_router
@@ -94,6 +95,7 @@ def create_app(
     application.include_router(realtime_router)
     application.include_router(calls_router)
     application.include_router(call_rooms_router)
+    application.include_router(call_sessions_router)
     application.include_router(push_router)
     application.include_router(read_states_router)
     application.include_router(delivery_states_router)

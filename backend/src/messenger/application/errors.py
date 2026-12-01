@@ -231,3 +231,11 @@ class CallRoomGuestNotFoundError(ApplicationError):
 
 class CallRoomGuestAccessDeniedError(ApplicationError):
     """A guest credential is unknown, revoked, expired or its room is unusable."""
+
+
+class CallRoomConnectionClosedError(ApplicationError):
+    """A live call-room connection inbox was closed (slow consumer or shutdown)."""
+
+
+class CallRoomEntryDeniedError(ApplicationError):
+    """No valid owner session or guest access for this room's live call."""

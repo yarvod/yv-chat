@@ -6,10 +6,18 @@ from uuid import uuid4
 
 import pytest
 
+from messenger.application.call_rooms.admit_guest import (
+    AdmitCallRoomGuest,
+    AdmitCallRoomGuestCommand,
+)
 from messenger.application.call_rooms.cleanup import CleanupCallRooms
 from messenger.application.call_rooms.create import CreateCallRoom, CreateCallRoomCommand
 from messenger.application.call_rooms.delete import DeleteCallRoom, DeleteCallRoomCommand
 from messenger.application.call_rooms.dto import CallRoomGuestStatus, CallRoomStatus
+from messenger.application.call_rooms.end_session import (
+    EndCallRoomSession,
+    EndCallRoomSessionCommand,
+)
 from messenger.application.call_rooms.get_guest_access import (
     GetCallRoomGuestAccess,
     GetCallRoomGuestAccessQuery,
@@ -36,6 +44,7 @@ from messenger.application.call_rooms.update_settings import (
     UpdateCallRoomSettings,
     UpdateCallRoomSettingsCommand,
 )
+from messenger.application.call_sessions.coordinator import CallRoomSessionCoordinator
 from messenger.application.errors import (
     CallRoomGuestAccessDeniedError,
     CallRoomGuestLimitError,
@@ -50,6 +59,7 @@ from messenger.domain.exceptions import DomainValidationError
 from tests.application.fakes import (
     FakeCallRoomUnitOfWorkFactory,
     IdentityState,
+    RecordingCallRoomPublisher,
     SequentialCallRoomSecrets,
 )
 from tests.test_auth_http import MutableClock
@@ -74,6 +84,9 @@ class Rooms:
     join: JoinCallRoomByLink
     guest_access: GetCallRoomGuestAccess
     cleanup: CleanupCallRooms
+    admit: AdmitCallRoomGuest
+    end: EndCallRoomSession
+    publisher: RecordingCallRoomPublisher
 
 
 def build(policy: CallRoomPolicy | None = None) -> Rooms:
@@ -84,6 +97,8 @@ def build(policy: CallRoomPolicy | None = None) -> Rooms:
     secrets = SequentialCallRoomSecrets()
     unit_of_work = FakeCallRoomUnitOfWorkFactory(state)
     resolved = policy or CallRoomPolicy()
+    publisher = RecordingCallRoomPublisher()
+    sessions = CallRoomSessionCoordinator(clock=clock, publisher=publisher)
     return Rooms(
         state=state,
         clock=clock,
@@ -95,10 +110,12 @@ def build(policy: CallRoomPolicy | None = None) -> Rooms:
         ),
         list_mine=ListMyCallRooms(unit_of_work=unit_of_work, clock=clock),
         update=UpdateCallRoomSettings(unit_of_work=unit_of_work, clock=clock),
-        rotate=RotateCallRoomLink(unit_of_work=unit_of_work, clock=clock, secrets=secrets),
-        delete=DeleteCallRoom(unit_of_work=unit_of_work),
+        rotate=RotateCallRoomLink(
+            unit_of_work=unit_of_work, clock=clock, secrets=secrets, sessions=sessions
+        ),
+        delete=DeleteCallRoom(unit_of_work=unit_of_work, sessions=sessions),
         list_guests=ListCallRoomGuests(unit_of_work=unit_of_work, clock=clock),
-        revoke_guest=RevokeCallRoomGuest(unit_of_work=unit_of_work, clock=clock),
+        revoke_guest=RevokeCallRoomGuest(unit_of_work=unit_of_work, clock=clock, sessions=sessions),
         join=JoinCallRoomByLink(
             unit_of_work=unit_of_work, clock=clock, secrets=secrets, policy=resolved
         ),
@@ -106,6 +123,9 @@ def build(policy: CallRoomPolicy | None = None) -> Rooms:
             unit_of_work=unit_of_work, clock=clock, secrets=secrets
         ),
         cleanup=CleanupCallRooms(unit_of_work=unit_of_work, clock=clock, policy=resolved),
+        admit=AdmitCallRoomGuest(unit_of_work=unit_of_work, clock=clock, sessions=sessions),
+        end=EndCallRoomSession(unit_of_work=unit_of_work, clock=clock, sessions=sessions),
+        publisher=publisher,
     )
 
 
@@ -417,3 +437,60 @@ async def test_cleanup_deletes_only_expired_guests_and_rooms_and_is_idempotent()
     assert (first.deleted_guests, first.deleted_rooms) == (1, 1)
     assert (second.deleted_guests, second.deleted_rooms) == (0, 0)
     assert [room.title for room in rooms.state.call_rooms.values()] == ["Daily"]
+
+
+async def test_admission_is_owner_only_and_requires_active_access() -> None:
+    rooms = build()
+    _, link = await create_room(rooms)
+    room_uuid = next(iter(rooms.state.call_rooms))
+    grant = await rooms.join.execute(JoinCallRoomByLinkCommand(link_secret=link, display_name="A"))
+    guest_id = grant.access.guest_id
+
+    with pytest.raises(CallRoomNotFoundError):
+        await rooms.admit.execute(
+            AdmitCallRoomGuestCommand(
+                actor_user_id=rooms.other.id, room_id=room_uuid, guest_id=guest_id
+            )
+        )
+    admitted = await rooms.admit.execute(
+        AdmitCallRoomGuestCommand(
+            actor_user_id=rooms.owner.id, room_id=room_uuid, guest_id=guest_id
+        )
+    )
+    assert admitted.status == CallRoomGuestStatus.ADMITTED
+    assert rooms.state.call_room_guests[guest_id].admitted_at == NOW
+
+    await rooms.revoke_guest.execute(
+        RevokeCallRoomGuestCommand(
+            actor_user_id=rooms.owner.id, room_id=room_uuid, guest_id=guest_id
+        )
+    )
+    with pytest.raises(DomainValidationError):
+        await rooms.admit.execute(
+            AdmitCallRoomGuestCommand(
+                actor_user_id=rooms.owner.id, room_id=room_uuid, guest_id=guest_id
+            )
+        )
+
+
+async def test_ending_the_call_revokes_every_active_guest_but_keeps_the_room() -> None:
+    rooms = build()
+    _, link = await create_room(rooms)
+    room_uuid = next(iter(rooms.state.call_rooms))
+    grants = [
+        await rooms.join.execute(JoinCallRoomByLinkCommand(link_secret=link, display_name=name))
+        for name in ("A", "B")
+    ]
+
+    await rooms.end.execute(
+        EndCallRoomSessionCommand(actor_user_id=rooms.owner.id, room_id=room_uuid)
+    )
+
+    assert room_uuid in rooms.state.call_rooms
+    for grant in grants:
+        with pytest.raises(CallRoomGuestAccessDeniedError):
+            await rooms.guest_access.execute(
+                GetCallRoomGuestAccessQuery(access_credential=grant.access_credential)
+            )
+    fresh = await rooms.join.execute(JoinCallRoomByLinkCommand(link_secret=link, display_name="C"))
+    assert fresh.access.status == CallRoomGuestStatus.WAITING

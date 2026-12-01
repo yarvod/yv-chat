@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from messenger.application.call_rooms.authorization import load_owned_room
+from messenger.application.call_sessions.coordinator import CallRoomSessionCoordinator
+from messenger.application.call_sessions.events import CallRemovalReason
 from messenger.application.ports.call_rooms import CallRoomUnitOfWorkFactory
 
 
@@ -14,8 +16,14 @@ class DeleteCallRoomCommand:
 
 
 class DeleteCallRoom:
-    def __init__(self, *, unit_of_work: CallRoomUnitOfWorkFactory) -> None:
+    def __init__(
+        self,
+        *,
+        unit_of_work: CallRoomUnitOfWorkFactory,
+        sessions: CallRoomSessionCoordinator,
+    ) -> None:
         self._unit_of_work = unit_of_work
+        self._sessions = sessions
 
     async def execute(self, command: DeleteCallRoomCommand) -> None:
         async with self._unit_of_work() as unit_of_work:
@@ -27,3 +35,4 @@ class DeleteCallRoom:
             )
             await unit_of_work.rooms.delete(room.id)
             await unit_of_work.commit()
+        await self._sessions.end(room.id, CallRemovalReason.DELETED)

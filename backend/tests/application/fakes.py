@@ -1,13 +1,14 @@
 """In-memory identity adapters for application specifications."""
 
 import hashlib
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Self
 from uuid import UUID, uuid4
 
+from messenger.application.call_sessions.events import CallRoomDelivery
 from messenger.application.errors import DuplicateDirectConversationError, DuplicateUsernameError
 from messenger.application.ports.activation_secrets import GeneratedActivationSecret
 from messenger.application.ports.attachments import (
@@ -2030,16 +2031,28 @@ class FakeCallRoomGuestRepository:
         *,
         link_version: int,
         now: datetime,
-    ) -> int:
-        revoked = 0
+    ) -> list[UUID]:
+        return self._revoke(
+            now,
+            lambda guest: guest.room_id == room_id and guest.link_version < link_version,
+        )
+
+    async def revoke_active(self, room_id: UUID, *, now: datetime) -> list[UUID]:
+        return self._revoke(
+            now,
+            lambda guest: guest.room_id == room_id and guest.expires_at > now,
+        )
+
+    def _revoke(
+        self,
+        now: datetime,
+        matches: Callable[[CallRoomGuest], bool],
+    ) -> list[UUID]:
+        revoked: list[UUID] = []
         for guest in list(self._state.call_room_guests.values()):
-            if (
-                guest.room_id == room_id
-                and guest.link_version < link_version
-                and guest.revoked_at is None
-            ):
+            if guest.revoked_at is None and matches(guest):
                 self._state.call_room_guests[guest.id] = guest.revoke(now)
-                revoked += 1
+                revoked.append(guest.id)
         return revoked
 
     async def delete_expired(self, *, now: datetime, limit: int) -> int:
@@ -2095,3 +2108,11 @@ class SequentialCallRoomSecrets:
 
     def digest(self, plaintext: str) -> str:
         return hashlib.sha256(plaintext.encode()).hexdigest()
+
+
+@dataclass(slots=True)
+class RecordingCallRoomPublisher:
+    deliveries: list[CallRoomDelivery] = field(default_factory=list)
+
+    async def publish(self, deliveries: tuple[CallRoomDelivery, ...]) -> None:
+        self.deliveries.extend(deliveries)

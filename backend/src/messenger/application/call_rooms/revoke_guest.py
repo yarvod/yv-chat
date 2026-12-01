@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from messenger.application.call_rooms.authorization import load_owned_room
+from messenger.application.call_sessions.coordinator import CallRoomSessionCoordinator
+from messenger.application.call_sessions.events import CallRemovalReason
 from messenger.application.errors import CallRoomGuestNotFoundError
 from messenger.application.ports.call_rooms import CallRoomUnitOfWorkFactory
 from messenger.application.ports.clock import Clock
@@ -17,9 +19,16 @@ class RevokeCallRoomGuestCommand:
 
 
 class RevokeCallRoomGuest:
-    def __init__(self, *, unit_of_work: CallRoomUnitOfWorkFactory, clock: Clock) -> None:
+    def __init__(
+        self,
+        *,
+        unit_of_work: CallRoomUnitOfWorkFactory,
+        clock: Clock,
+        sessions: CallRoomSessionCoordinator,
+    ) -> None:
         self._unit_of_work = unit_of_work
         self._clock = clock
+        self._sessions = sessions
 
     async def execute(self, command: RevokeCallRoomGuestCommand) -> None:
         now = self._clock.now()
@@ -34,3 +43,8 @@ class RevokeCallRoomGuest:
                 raise CallRoomGuestNotFoundError("guest access not found")
             await unit_of_work.guests.update(guest.revoke(now))
             await unit_of_work.commit()
+        await self._sessions.remove_guests(
+            room.id,
+            frozenset({command.guest_id}),
+            CallRemovalReason.REVOKED,
+        )
