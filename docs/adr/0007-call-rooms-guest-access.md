@@ -30,6 +30,11 @@ next to a product without public registration.
 - The existing `VoiceCallCoordinator`, signaling v2 and `/api/v1/realtime` frames do
   not change. Old clients close their socket on unknown frame types, so rooms never
   add frames to that socket. Rooms get their own WebSocket.
+- Direct-call code is out of scope for every room slice, backend and frontend
+  (`application/calls/`, the calls and realtime transports, `BrowserVoiceCallService`
+  and its ports, call identity, the direct-call overlay). Room media and connection
+  services are new files. They may import pure types and constants from direct-call
+  modules without changing them, and accept some duplicated media logic in exchange.
 
 Commands that change durable state (create, settings, rotate link, delete, revoke and,
 later, admit/remove/end) are cookie-authenticated HTTP with exact `Origin` and CSRF.
@@ -104,9 +109,10 @@ room cascades its guests. No call content, SDP or history is persisted.
   group calls. A group call adds a `JoinGroupCall` use case that checks membership and
   reuses the coordinator, socket protocol and client media services.
 - Trust is per peer link: rooms are always unverified; a later group mesh may verify
-  pairs that share a direct MLS conversation. Direct calls may later move onto the same
-  core with ADR-0005 verification. More than four participants requires an SFU and a
-  separate decision.
+  pairs that share a direct MLS conversation. Moving direct calls onto the same core
+  with ADR-0005 verification, or sharing code between rooms and direct calls, is
+  possible only as a separate backlog item explicitly approved by the product owner.
+  More than four participants requires an SFU and a separate decision.
 
 ## Consequences
 

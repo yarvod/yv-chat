@@ -2181,7 +2181,10 @@ Reduced-motion отключает fade transition. Это не новый remote
 ### Комнаты звонков по ссылке (ADR-0007)
 
 `BL-086` добавляет комнаты рядом с direct-звонками, не меняя `VoiceCallCoordinator`,
-signaling v2 и кадры `/api/v1/realtime`. Две части разделены:
+signaling v2 и кадры `/api/v1/realtime`. Код личных звонков на backend и frontend
+(включая `BrowserVoiceCallService`) комнаты не редактируют и не рефакторят: их медиа
+и соединения пишутся в новых файлах; объединение — только отдельным решением.
+Две части разделены:
 
 ```text
 call_rooms     durable вход и настройки (PostgreSQL)
