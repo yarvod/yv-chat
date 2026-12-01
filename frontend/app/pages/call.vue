@@ -1,0 +1,148 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+
+import type { CallRoomSessionState } from '../application/calls/rooms/call-room-session-service'
+import type { CallWaitingGuest } from '../domain/calls/call-room'
+import {
+  callRoomStatusText,
+  ROOM_SECURITY_NOTE,
+} from '../presentation/calls/call-room-view'
+
+// No auth middleware: guests have no account. The messenger is never loaded here.
+definePageMeta({ layout: 'call' })
+
+type Phase = 'loading' | 'name' | 'session' | 'invalid'
+
+const route = useRoute()
+const { $frontend } = useNuxtApp()
+const session = $frontend.createCallRoomSession()
+const state = ref<CallRoomSessionState>(session.state)
+const unsubscribe = session.subscribe(next => { state.value = next })
+const phase = ref<Phase>('loading')
+const roomId = ref<string | null>(null)
+const roomTitle = ref<string | null>(null)
+const displayName = ref('')
+const busy = ref(false)
+const message = ref<string | null>(null)
+// The link secret lives only in memory until it is posted once.
+let linkSecret: string | null = null
+
+const isHost = computed(() => state.value.you?.role === 'host')
+const statusText = computed(() => callRoomStatusText(state.value))
+const waiting = computed(() => state.value.waiting.filter(item => item.status === 'waiting_approval'))
+
+function startSession(id: string): void {
+  roomId.value = id
+  phase.value = 'session'
+  session.start(id)
+}
+
+onMounted(async () => {
+  linkSecret = $frontend.consumeCallRoomLinkFragment.execute()
+  const ownerRoom = typeof route.query.room === 'string' ? route.query.room : null
+  if (ownerRoom !== null && linkSecret === null) {
+    startSession(ownerRoom)
+    return
+  }
+  const access = await $frontend.getCallRoomGuestAccess.execute().catch(() => null)
+  if (linkSecret !== null) {
+    displayName.value = access?.displayName ?? ''
+    phase.value = 'name'
+    return
+  }
+  if (access !== null) {
+    roomTitle.value = access.roomTitle
+    startSession(access.roomId)
+    return
+  }
+  phase.value = 'invalid'
+})
+
+onBeforeUnmount(() => {
+  unsubscribe()
+  session.stop()
+})
+
+async function join(): Promise<void> {
+  const secret = linkSecret
+  const name = displayName.value.trim()
+  if (secret === null || !name || busy.value) return
+  busy.value = true
+  message.value = null
+  try {
+    const access = await $frontend.joinCallRoom.execute(secret, name)
+    linkSecret = null
+    roomTitle.value = access.roomTitle
+    startSession(access.roomId)
+  } catch {
+    message.value = 'Не удалось войти: ссылка недействительна, устарела или в комнате слишком много ожидающих.'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function decide(guest: CallWaitingGuest, admit: boolean): Promise<void> {
+  const id = roomId.value
+  if (id === null || busy.value) return
+  busy.value = true
+  message.value = null
+  try {
+    if (admit) await $frontend.admitCallRoomGuest.execute(id, guest.guestId)
+    else await $frontend.revokeCallRoomGuest.execute(id, guest.guestId)
+  } catch {
+    message.value = admit ? 'Не удалось впустить гостя.' : 'Не удалось отклонить гостя.'
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="call-room-page">
+    <p v-if="phase === 'loading'" class="muted">Открываем комнату…</p>
+
+    <form v-else-if="phase === 'name'" class="call-room-join" @submit.prevent="join">
+      <h1>Звонок по приглашению</h1>
+      <p>Как вас представить? Организатор увидит это имя и решит, впустить ли вас.</p>
+      <input v-model="displayName" name="guest-name" maxlength="40" required autocomplete="nickname" placeholder="Ваше имя" aria-label="Ваше имя">
+      <button class="button button--primary" type="submit" :disabled="busy || !displayName.trim()">Попросить войти</button>
+      <p v-if="message" class="settings-message" role="status">{{ message }}</p>
+    </form>
+
+    <section v-else-if="phase === 'invalid'" class="call-room-join">
+      <h1>Ссылка не открылась</h1>
+      <p>Попросите организатора прислать ссылку ещё раз.</p>
+    </section>
+
+    <section v-else class="call-room-session" aria-live="polite">
+      <h1>{{ roomTitle ?? 'Звонок' }}</h1>
+      <p class="call-room-status" role="status">{{ statusText }}</p>
+      <p v-if="message" class="settings-message" role="status">{{ message }}</p>
+
+      <section v-if="isHost && waiting.length > 0" aria-label="Ждут одобрения">
+        <h2>Ждут одобрения</h2>
+        <div v-for="guest in waiting" :key="guest.participantId" class="device-session-row">
+          <div class="device-session-main"><strong>{{ guest.displayName }}</strong></div>
+          <div class="device-session-actions">
+            <button class="button button--primary button--compact" type="button" :disabled="busy" @click="decide(guest, true)">Впустить</button>
+            <button class="text-button danger-text" type="button" :disabled="busy" @click="decide(guest, false)">Отклонить</button>
+          </div>
+        </div>
+      </section>
+
+      <section v-if="state.status === 'joined' && state.participants.length > 0" aria-label="В комнате">
+        <h2>В комнате</h2>
+        <ul class="call-room-people">
+          <li v-for="person in state.participants" :key="person.participantId">
+            <span>{{ person.connected ? '●' : '○' }}</span>
+            {{ person.displayName }}<small v-if="person.role === 'host'"> · организатор</small>
+          </li>
+        </ul>
+      </section>
+
+      <p v-if="state.status === 'joined' && state.ended === null" class="muted">Голос и видео подключатся в следующем обновлении.</p>
+      <button v-if="state.ended === null" class="text-button danger-text" type="button" @click="session.leave()">Выйти</button>
+      <small class="muted">{{ ROOM_SECURITY_NOTE }}</small>
+    </section>
+  </div>
+</template>

@@ -1,0 +1,302 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import CallRoomSettingsPanel from '../app/components/calls/rooms/CallRoomSettingsPanel.vue'
+import CallPage from '../app/pages/call.vue'
+import {
+  CALL_ROOM_RECONNECT_DELAYS_MS,
+  CallRoomSessionService,
+} from '../app/application/calls/rooms/call-room-session-service'
+import { ApplicationError } from '../app/application/errors'
+import type {
+  CallRoomSessionCallbacks,
+  CallRoomSessionConnection,
+  CallRoomSessionGateway,
+} from '../app/application/ports/call-room-session-gateway'
+import type { NetworkStatus } from '../app/application/ports/network-status'
+import type { ScheduledTask, Scheduler } from '../app/application/ports/scheduler'
+import type { CallRoom } from '../app/domain/calls/call-room'
+import { BrowserLocation } from '../app/infrastructure/browser/browser-location'
+import type { ApiClient } from '../app/infrastructure/http/api-client'
+import { HttpCallRoomGateway } from '../app/infrastructure/http/call-room-gateway'
+import { parseCallRooms, parseCallRoomWithLink } from '../app/infrastructure/http/call-room-parsers'
+import {
+  parseCallRoomFrame,
+  UnknownCallRoomFrameError,
+} from '../app/infrastructure/realtime/call-room-session-parser'
+import { useCallRoomLinks } from '../app/presentation/composables/useCallRoomLinks'
+
+const ROOM: CallRoom = {
+  roomId: 'room-1',
+  title: 'Daily',
+  linkVersion: 1,
+  maxParticipants: 2,
+  status: 'active',
+  createdAt: '2026-12-01T12:00:00Z',
+  updatedAt: '2026-12-01T12:00:00Z',
+  expiresAt: null,
+}
+
+const HOST = {
+  participant_id: 'host-p',
+  display_name: 'Alice',
+  role: 'host',
+  generation: 1,
+  connected: true,
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  useCallRoomLinks().forget(ROOM.roomId)
+})
+
+class FakeScheduler implements Scheduler {
+  readonly scheduled: { delayMs: number, callback: () => void, cancelled: boolean }[] = []
+
+  once(delayMs: number, callback: () => void): ScheduledTask {
+    const entry = { delayMs, callback, cancelled: false }
+    this.scheduled.push(entry)
+    return { cancel: () => { entry.cancelled = true } }
+  }
+
+  repeat(): ScheduledTask {
+    return { cancel: () => undefined }
+  }
+}
+
+class FakeSessionGateway implements CallRoomSessionGateway {
+  readonly connections: { roomId: string, callbacks: CallRoomSessionCallbacks, closed: boolean, left: boolean }[] = []
+
+  connect(roomId: string, callbacks: CallRoomSessionCallbacks): CallRoomSessionConnection {
+    const entry = { roomId, callbacks, closed: false, left: false }
+    this.connections.push(entry)
+    return {
+      sendSignal: () => true,
+      leave: () => { entry.left = true },
+      close: () => { entry.closed = true },
+    }
+  }
+
+  get last(): CallRoomSessionCallbacks {
+    const entry = this.connections.at(-1)
+    if (!entry) throw new Error('no connection')
+    return entry.callbacks
+  }
+}
+
+class FakeNetwork implements NetworkStatus {
+  listener: ((online: boolean) => void) | null = null
+  isOnline(): boolean { return true }
+  subscribe(listener: (online: boolean) => void): () => void {
+    this.listener = listener
+    return () => { this.listener = null }
+  }
+}
+
+describe('call room transport parsing', () => {
+  it('parses room DTOs strictly and never requires secrets in list responses', () => {
+    const rooms = parseCallRooms([{
+      room_id: 'room-1',
+      title: null,
+      link_version: 2,
+      max_participants: 4,
+      status: 'active',
+      created_at: '2026-12-01T12:00:00Z',
+      updated_at: '2026-12-01T12:00:00Z',
+      expires_at: null,
+    }])
+    expect(rooms[0]?.maxParticipants).toBe(4)
+    expect(() => parseCallRooms([{ ...rooms[0], status: 'hacked' }])).toThrow(ApplicationError)
+    expect(() => parseCallRoomWithLink({ room: {}, link_secret: 'x' })).toThrow(ApplicationError)
+  })
+
+  it('parses known room frames, ignores newer types and rejects malformed ones', () => {
+    const frame = parseCallRoomFrame({
+      type: 'session_state',
+      you: HOST,
+      status: 'joined',
+      participants: [],
+      waiting: [{ participant_id: 'g', guest_id: 'guest-1', display_name: 'Bob', status: 'waiting_approval' }],
+      max_participants: 2,
+    })
+    expect(frame.type).toBe('session_state')
+    expect(() => parseCallRoomFrame({ type: 'future_frame' })).toThrow(UnknownCallRoomFrameError)
+    expect(() => parseCallRoomFrame({
+      type: 'signal', from: 'p', from_generation: 0, kind: 'offer', payload: 'v=0',
+    })).toThrow(ApplicationError)
+    expect(() => parseCallRoomFrame({ type: 'removed', reason: 'whatever' })).toThrow(ApplicationError)
+  })
+
+  it('maps gateway calls to the room API and treats 401 guest access as none', async () => {
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/guest-access')) throw new ApplicationError(401, 'http', 'unauthorized')
+      return null
+    })
+    const gateway = new HttpCallRoomGateway({ request } as unknown as ApiClient)
+
+    await gateway.revokeGuest('room/1', 'guest-1').catch(() => undefined)
+    await gateway.endCall('room-1').catch(() => undefined)
+    expect(await gateway.currentGuestAccess()).toBeNull()
+
+    expect(request).toHaveBeenCalledWith('/api/v1/call-rooms/room%2F1/guests/guest-1', { method: 'DELETE' })
+    expect(request).toHaveBeenCalledWith('/api/v1/call-rooms/room-1/end', { method: 'POST' })
+  })
+
+  it('puts the link secret only in the URL fragment', () => {
+    const location = new BrowserLocation(
+      { origin: 'https://chat.example' } as Location,
+      {} as History,
+    )
+    const url = new URL(location.callRoomUrl('secret-value'))
+    expect(url.pathname).toBe('/call')
+    expect(url.search).toBe('')
+    expect(url.hash).toBe('#token=secret-value')
+  })
+})
+
+describe('call room session service', () => {
+  it('applies presence frames and reconnects with bounded backoff', () => {
+    const gateway = new FakeSessionGateway()
+    const scheduler = new FakeScheduler()
+    const network = new FakeNetwork()
+    const service = new CallRoomSessionService(gateway, scheduler, network)
+
+    service.start('room-1')
+    gateway.last.onOpen()
+    gateway.last.onFrame({
+      type: 'session_state',
+      you: { participantId: 'host-p', displayName: 'Alice', role: 'host', generation: 1, connected: true },
+      status: 'joined',
+      participants: [],
+      waiting: [],
+      maxParticipants: 2,
+    })
+    gateway.last.onFrame({
+      type: 'participant_joined',
+      participant: { participantId: 'g', displayName: 'Bob', role: 'guest', generation: 2, connected: true },
+    })
+    gateway.last.onFrame({ type: 'participant_reconnecting', participantId: 'g' })
+    expect(service.state.participants).toEqual([
+      { participantId: 'g', displayName: 'Bob', role: 'guest', generation: 2, connected: false },
+    ])
+    gateway.last.onFrame({ type: 'participant_left', participantId: 'g', reason: 'connection_lost' })
+    expect(service.state.participants).toEqual([])
+
+    gateway.last.onClose({ unauthorized: false, code: 1006 })
+    gateway.last.onClose({ unauthorized: false, code: 1006 })
+    expect(service.state.connection).toBe('reconnecting')
+    expect(scheduler.scheduled.map(item => item.delayMs)).toEqual([
+      CALL_ROOM_RECONNECT_DELAYS_MS[0],
+      CALL_ROOM_RECONNECT_DELAYS_MS[1],
+    ])
+
+    network.listener?.(true)
+    expect(gateway.connections).toHaveLength(2)
+    expect(scheduler.scheduled.at(-1)?.cancelled).toBe(true)
+  })
+
+  it('stops for good when removed or unauthorized and forwards signals', () => {
+    const gateway = new FakeSessionGateway()
+    const scheduler = new FakeScheduler()
+    const service = new CallRoomSessionService(gateway, scheduler)
+    const signals = vi.fn()
+    service.onSignal(signals)
+
+    service.start('room-1')
+    gateway.last.onFrame({ type: 'signal', from: 'p', fromGeneration: 3, kind: 'offer', payload: 'v=0' })
+    gateway.last.onFrame({ type: 'removed', reason: 'revoked' })
+    gateway.last.onClose({ unauthorized: false, code: 4410 })
+
+    expect(signals).toHaveBeenCalledOnce()
+    expect(service.state).toMatchObject({ connection: 'closed', ended: 'revoked' })
+    expect(scheduler.scheduled).toHaveLength(0)
+
+    service.start('room-2')
+    gateway.last.onClose({ unauthorized: true, code: 4401 })
+    expect(service.state.ended).toBe('unauthorized')
+    expect(scheduler.scheduled).toHaveLength(0)
+  })
+})
+
+describe('call room UI', () => {
+  it('shows a room link only while this tab knows it and rotates it on request', async () => {
+    const rotate = vi.fn(async () => ({ room: { ...ROOM, linkVersion: 2 }, linkSecret: 'new-secret' }))
+    const admit = vi.fn(async () => ({}))
+    vi.stubGlobal('useNuxtApp', () => ({
+      $frontend: {
+        listCallRoomGuests: {
+          execute: vi.fn(async () => [{
+            guestId: 'guest-1', displayName: 'Bob', status: 'waiting', linkVersion: 1,
+            createdAt: '2026-12-01T12:00:00Z', admittedAt: null, expiresAt: '2026-12-02T00:00:00Z',
+          }]),
+        },
+        rotateCallRoomLink: { execute: rotate },
+        admitCallRoomGuest: { execute: admit },
+        buildCallRoomLink: { execute: (secret: string) => `https://chat.example/call#token=${secret}` },
+        clipboard: { writeText: vi.fn(async () => undefined) },
+      },
+    }))
+    const wrapper = mount(CallRoomSettingsPanel, {
+      props: { room: ROOM },
+      global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('input[aria-label="Ссылка на комнату"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Bob')
+
+    await wrapper.findAll('button').find(button => button.text() === 'Перевыпустить ссылку')?.trigger('click')
+    await flushPromises()
+    expect(rotate).toHaveBeenCalledWith('room-1', false)
+    expect((wrapper.get('input[aria-label="Ссылка на комнату"]').element as HTMLInputElement).value)
+      .toBe('https://chat.example/call#token=new-secret')
+
+    await wrapper.findAll('button').find(button => button.text() === 'Впустить')?.trigger('click')
+    await flushPromises()
+    expect(admit).toHaveBeenCalledWith('room-1', 'guest-1')
+    wrapper.unmount()
+  })
+
+  it('guest page reads the fragment once, asks for a name and never renders the secret', async () => {
+    const gateway = new FakeSessionGateway()
+    const service = new CallRoomSessionService(gateway, new FakeScheduler())
+    const join = vi.fn(async () => ({
+      guestId: 'guest-1', roomId: 'room-1', roomTitle: 'Daily', displayName: 'Bob',
+      status: 'waiting', expiresAt: '2026-12-02T00:00:00Z',
+    }))
+    vi.stubGlobal('definePageMeta', vi.fn())
+    vi.stubGlobal('useRoute', () => ({ query: {} }))
+    vi.stubGlobal('useNuxtApp', () => ({
+      $frontend: {
+        createCallRoomSession: () => service,
+        consumeCallRoomLinkFragment: { execute: vi.fn(() => 'link-secret-value') },
+        getCallRoomGuestAccess: { execute: vi.fn(async () => null) },
+        joinCallRoom: { execute: join },
+      },
+    }))
+    const wrapper = mount(CallPage)
+    await flushPromises()
+
+    await wrapper.get('input[name="guest-name"]').setValue('Bob')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(join).toHaveBeenCalledWith('link-secret-value', 'Bob')
+    expect(wrapper.html()).not.toContain('link-secret-value')
+    expect(gateway.connections.map(item => item.roomId)).toEqual(['room-1'])
+    gateway.last.onFrame({
+      type: 'session_state',
+      you: { participantId: 'g', displayName: 'Bob', role: 'guest', generation: 1, connected: true },
+      status: 'waiting_approval',
+      participants: [],
+      waiting: [],
+      maxParticipants: 2,
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Ждём, пока организатор вас впустит.')
+    expect(wrapper.text()).toContain('собеседник не проверен')
+    wrapper.unmount()
+    expect(gateway.connections[0]?.closed).toBe(true)
+  })
+})

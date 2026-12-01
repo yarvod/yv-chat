@@ -42,6 +42,7 @@ interface NavigationItem {
 }
 const items = computed<NavigationItem[]>(() => [
   { to: lastChatTarget.value, label: 'Чаты', icon: 'chat' },
+  { to: '/rooms', label: 'Комнаты', icon: 'phone' },
   { to: '/settings', label: 'Настройки', icon: 'settings' },
   ...(auth.user.value?.isAdmin ? [{ to: '/admin/users', label: 'Люди', icon: 'users' as const }] : []),
 ])

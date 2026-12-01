@@ -53,7 +53,7 @@ active owner.
 
 ### Link
 
-- The link is `/call#<secret>` with a 256-bit URL-safe random secret. Only its SHA-256
+- The link is `/call#token=<secret>` with a 256-bit URL-safe random secret. Only its SHA-256
   digest is stored. The secret is returned once on create and on rotation.
 - The secret lives after `#`, so browsers do not send it to the server, logs or
   referrers. The guest page reads it once, clears the address bar and posts it in an

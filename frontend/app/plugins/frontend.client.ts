@@ -119,6 +119,24 @@ import { BrowserPushAdapter } from '../infrastructure/browser/browser-push'
 import { BrowserExternalLinks } from '../infrastructure/browser/external-links'
 import { HttpPushRegistrationGateway } from '../infrastructure/http/push-registration-gateway'
 import { HttpCallConfigGateway } from '../infrastructure/http/call-config-gateway'
+import { HttpCallRoomGateway } from '../infrastructure/http/call-room-gateway'
+import { BrowserCallRoomSessionGateway } from '../infrastructure/realtime/browser-call-room-session-gateway'
+import { BuildCallRoomLink, ConsumeCallRoomLinkFragment } from '../application/calls/rooms/call-room-links'
+import { CallRoomSessionService } from '../application/calls/rooms/call-room-session-service'
+import { GetCallRoomGuestAccess, JoinCallRoom } from '../application/calls/rooms/join-call-room'
+import {
+  AdmitCallRoomGuest,
+  ListCallRoomGuests,
+  RevokeCallRoomGuest,
+} from '../application/calls/rooms/manage-call-room-guests'
+import {
+  CreateCallRoom,
+  DeleteCallRoom,
+  EndCallRoomCall,
+  ListCallRooms,
+  RotateCallRoomLink,
+  UpdateCallRoomSettings,
+} from '../application/calls/rooms/manage-call-rooms'
 import { BrowserVoiceCallService } from '../infrastructure/webrtc/browser-voice-call-service'
 import type { VoiceCallHistoryRecorder } from '../infrastructure/webrtc/browser-voice-call-service'
 
@@ -135,6 +153,8 @@ export default defineNuxtPlugin(nuxtApp => {
   const authGateway = new HttpAuthGateway(apiClient)
   const adminAccountsGateway = new HttpAdminAccountsGateway(apiClient)
   const accountSecurityGateway = new HttpAccountSecurityGateway(apiClient)
+  const callRoomGateway = new HttpCallRoomGateway(apiClient)
+  const callRoomSessionGateway = new BrowserCallRoomSessionGateway(apiOrigin)
   const messagingGateway = new HttpMessagingGateway(apiClient)
   const attachmentGateway = new HttpAttachmentGateway(apiClient)
   const readStateGateway = new HttpConversationReadStateGateway(apiClient)
@@ -379,6 +399,24 @@ export default defineNuxtPlugin(nuxtApp => {
         changePassword: new ChangePassword(accountSecurityGateway),
         securityReset: new SecurityReset(accountSecurityGateway),
         listSecurityEvents: new ListSecurityEvents(accountSecurityGateway),
+        listCallRooms: new ListCallRooms(callRoomGateway),
+        createCallRoom: new CreateCallRoom(callRoomGateway),
+        updateCallRoomSettings: new UpdateCallRoomSettings(callRoomGateway),
+        rotateCallRoomLink: new RotateCallRoomLink(callRoomGateway),
+        deleteCallRoom: new DeleteCallRoom(callRoomGateway),
+        endCallRoomCall: new EndCallRoomCall(callRoomGateway),
+        listCallRoomGuests: new ListCallRoomGuests(callRoomGateway),
+        admitCallRoomGuest: new AdmitCallRoomGuest(callRoomGateway),
+        revokeCallRoomGuest: new RevokeCallRoomGuest(callRoomGateway),
+        joinCallRoom: new JoinCallRoom(callRoomGateway),
+        getCallRoomGuestAccess: new GetCallRoomGuestAccess(callRoomGateway),
+        buildCallRoomLink: new BuildCallRoomLink(browserLocation),
+        consumeCallRoomLinkFragment: new ConsumeCallRoomLinkFragment(browserLocation),
+        createCallRoomSession: () => new CallRoomSessionService(
+          callRoomSessionGateway,
+          scheduler,
+          networkStatus,
+        ),
         createRealtimeSync: () => new RealtimeSyncService(realtimeGateway, scheduler),
         createVoiceCalls: (
           realtime: RealtimeSyncService,

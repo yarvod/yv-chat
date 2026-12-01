@@ -14,6 +14,10 @@ export class BrowserLocation implements BrowserLocationPort {
     return this.secretUrl('/reset-password', secret)
   }
 
+  callRoomUrl(secret: string): string {
+    return this.secretUrl('/call', secret)
+  }
+
   private secretUrl(path: string, secret: string): string {
     const url = new URL(path, this.locationRef.origin)
     url.hash = new URLSearchParams({ token: secret }).toString()
