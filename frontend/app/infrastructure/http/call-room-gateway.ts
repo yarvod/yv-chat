@@ -4,6 +4,7 @@ import type {
   CallRoom,
   CallRoomGuest,
   CallRoomGuestAccess,
+  CallRoomIceServer,
   CallRoomSettings,
   CallRoomWithLink,
 } from '../../domain/calls/call-room'
@@ -13,6 +14,7 @@ import {
   parseCallRoomGuest,
   parseCallRoomGuestAccess,
   parseCallRoomGuests,
+  parseCallRoomIceServers,
   parseCallRooms,
   parseCallRoomWithLink,
 } from './call-room-parsers'
@@ -94,5 +96,11 @@ export class HttpCallRoomGateway implements CallRoomGateway {
       if (error instanceof ApplicationError && error.status === 401) return null
       throw error
     }
+  }
+
+  async iceServers(roomId: string): Promise<CallRoomIceServer[]> {
+    return parseCallRoomIceServers(
+      await this.apiClient.request(`${BASE}/${segment(roomId)}/ice-config`),
+    )
   }
 }

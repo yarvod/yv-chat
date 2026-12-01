@@ -8,6 +8,7 @@ import {
   type CallRoom,
 } from '../domain/calls/call-room'
 import { callRoomTitle } from '../presentation/calls/call-room-view'
+import { activeCallRoom } from '../presentation/composables/useActiveCallRoom'
 import { useCallRoomLinks } from '../presentation/composables/useCallRoomLinks'
 
 definePageMeta({ layout: 'app', middleware: 'auth' })
@@ -25,6 +26,8 @@ const participantOptions = Array.from(
   (_, index) => MIN_CALL_ROOM_PARTICIPANTS + index,
 )
 const selected = computed(() => rooms.value.find(room => room.roomId === selectedId.value) ?? null)
+const activeRoomId = ref<string | null>(null)
+const activeRoom = computed(() => rooms.value.find(room => room.roomId === activeRoomId.value) ?? null)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -69,7 +72,10 @@ function deleted(roomId: string): void {
   selectedId.value = rooms.value[0]?.roomId ?? null
 }
 
-onMounted(load)
+onMounted(() => {
+  activeRoomId.value = activeCallRoom()
+  void load()
+})
 </script>
 
 <template>
@@ -77,6 +83,9 @@ onMounted(load)
     <header class="page-header">
       <div><p class="eyebrow">Звонки по ссылке</p><h1>Комнаты</h1></div>
     </header>
+    <NuxtLink v-if="activeRoom" class="call-room-return" :to="`/call?room=${activeRoom.roomId}`">
+      Вы были в звонке «{{ callRoomTitle(activeRoom) }}». Вернуться в звонок
+    </NuxtLink>
     <section class="settings-grid">
       <article class="settings-card">
         <div class="settings-card__heading"><span class="settings-icon">＋</span><div><h2>Новая комната</h2><p>Ссылку можно отправить кому угодно — вы сами решаете, кого впустить.</p></div></div>

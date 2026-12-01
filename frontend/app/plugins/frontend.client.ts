@@ -123,6 +123,9 @@ import { HttpCallRoomGateway } from '../infrastructure/http/call-room-gateway'
 import { BrowserCallRoomSessionGateway } from '../infrastructure/realtime/browser-call-room-session-gateway'
 import { BuildCallRoomLink, ConsumeCallRoomLinkFragment } from '../application/calls/rooms/call-room-links'
 import { CallRoomSessionService } from '../application/calls/rooms/call-room-session-service'
+import { RoomCallService, type RoomCallSession } from '../application/calls/rooms/room-call-service'
+import { BrowserRoomLocalMedia } from '../infrastructure/webrtc/browser-room-local-media'
+import { BrowserRoomPeer } from '../infrastructure/webrtc/browser-room-peer'
 import { GetCallRoomGuestAccess, JoinCallRoom } from '../application/calls/rooms/join-call-room'
 import {
   AdmitCallRoomGuest,
@@ -416,6 +419,12 @@ export default defineNuxtPlugin(nuxtApp => {
           callRoomSessionGateway,
           scheduler,
           networkStatus,
+        ),
+        createRoomCall: (session: RoomCallSession) => new RoomCallService(
+          session,
+          callRoomGateway,
+          new BrowserRoomLocalMedia(),
+          options => new BrowserRoomPeer(options),
         ),
         createRealtimeSync: () => new RealtimeSyncService(realtimeGateway, scheduler),
         createVoiceCalls: (

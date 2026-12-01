@@ -98,3 +98,9 @@ export interface CallRoomOutgoingSignal {
   kind: CallSignalKind
   payload: string
 }
+
+export interface CallRoomIceServer {
+  urls: string[]
+  username: string | null
+  credential: string | null
+}

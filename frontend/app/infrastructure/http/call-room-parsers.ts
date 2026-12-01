@@ -4,10 +4,13 @@ import type {
   CallRoomGuest,
   CallRoomGuestAccess,
   CallRoomGuestStatus,
+  CallRoomIceServer,
   CallRoomStatus,
   CallRoomWithLink,
 } from '../../domain/calls/call-room'
 import {
+  arrayField,
+  booleanField,
   integerField,
   nullableStringField,
   record,
@@ -78,4 +81,24 @@ export function parseCallRoomGuestAccess(value: unknown): CallRoomGuestAccess {
     status: oneOf(stringField(item, 'status'), GUEST_STATUSES, 'status'),
     expiresAt: stringField(item, 'expires_at'),
   }
+}
+
+function parseIceServer(value: unknown): CallRoomIceServer {
+  const item = record(value)
+  const urls = arrayField(item, 'urls')
+  if (urls.length === 0 || !urls.every(url => typeof url === 'string' && /^(stun|turns?):/.test(url))) {
+    throw invalid('ice urls')
+  }
+  return {
+    urls: urls as string[],
+    username: item.username === undefined ? null : nullableStringField(item, 'username'),
+    credential: item.credential === undefined ? null : nullableStringField(item, 'credential'),
+  }
+}
+
+/** Disabled calls yield no servers; the room UI then reports calls as unavailable. */
+export function parseCallRoomIceServers(value: unknown): CallRoomIceServer[] {
+  const item = record(value)
+  if (!booleanField(item, 'enabled')) return []
+  return arrayField(item, 'ice_servers').map(parseIceServer)
 }

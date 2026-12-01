@@ -1,12 +1,19 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+import CallRoomStage from '../components/calls/rooms/CallRoomStage.vue'
 
 import type { CallRoomSessionState } from '../application/calls/rooms/call-room-session-service'
+import type { RoomCallState } from '../application/calls/rooms/room-call-service'
 import type { CallWaitingGuest } from '../domain/calls/call-room'
 import {
   callRoomStatusText,
   ROOM_SECURITY_NOTE,
 } from '../presentation/calls/call-room-view'
+import {
+  forgetActiveCallRoom,
+  rememberActiveCallRoom,
+} from '../presentation/composables/useActiveCallRoom'
 
 // No auth middleware: guests have no account. The messenger is never loaded here.
 definePageMeta({ layout: 'call' })
@@ -18,6 +25,9 @@ const { $frontend } = useNuxtApp()
 const session = $frontend.createCallRoomSession()
 const state = ref<CallRoomSessionState>(session.state)
 const unsubscribe = session.subscribe(next => { state.value = next })
+const roomCall = $frontend.createRoomCall(session)
+const callState = ref<RoomCallState>(roomCall.state)
+const unsubscribeCall = roomCall.subscribe(next => { callState.value = next })
 const phase = ref<Phase>('loading')
 const roomId = ref<string | null>(null)
 const roomTitle = ref<string | null>(null)
@@ -34,8 +44,21 @@ const waiting = computed(() => state.value.waiting.filter(item => item.status ==
 function startSession(id: string): void {
   roomId.value = id
   phase.value = 'session'
+  roomCall.start(id)
   session.start(id)
 }
+
+function leave(): void {
+  roomCall.stop()
+  session.leave()
+  forgetActiveCallRoom()
+}
+
+watch(() => [state.value.status, state.value.ended] as const, ([status, ended]) => {
+  const id = roomId.value
+  if (id !== null && status === 'joined' && ended === null) rememberActiveCallRoom(id)
+  if (ended !== null) forgetActiveCallRoom()
+})
 
 onMounted(async () => {
   linkSecret = $frontend.consumeCallRoomLinkFragment.execute()
@@ -59,7 +82,9 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  unsubscribeCall()
   unsubscribe()
+  roomCall.stop()
   session.stop()
 })
 
@@ -130,18 +155,18 @@ async function decide(guest: CallWaitingGuest, admit: boolean): Promise<void> {
         </div>
       </section>
 
-      <section v-if="state.status === 'joined' && state.participants.length > 0" aria-label="В комнате">
-        <h2>В комнате</h2>
-        <ul class="call-room-people">
-          <li v-for="person in state.participants" :key="person.participantId">
-            <span>{{ person.connected ? '●' : '○' }}</span>
-            {{ person.displayName }}<small v-if="person.role === 'host'"> · организатор</small>
-          </li>
-        </ul>
-      </section>
-
-      <p v-if="state.status === 'joined' && state.ended === null" class="muted">Голос и видео подключатся в следующем обновлении.</p>
-      <button v-if="state.ended === null" class="text-button danger-text" type="button" @click="session.leave()">Выйти</button>
+      <CallRoomStage
+        v-if="state.status === 'joined' && state.ended === null"
+        :call="callState"
+        :preview="roomCall.preview"
+        :local-name="state.you?.displayName ?? 'Вы'"
+        :screen-share-supported="roomCall.screenShareSupported"
+        @toggle-microphone="roomCall.toggleMicrophone()"
+        @toggle-camera="roomCall.toggleCamera()"
+        @toggle-screen="roomCall.toggleScreenShare()"
+        @leave="leave"
+      />
+      <button v-else-if="state.ended === null" class="text-button danger-text" type="button" @click="leave">Выйти</button>
       <small class="muted">{{ ROOM_SECURITY_NOTE }}</small>
     </section>
   </div>

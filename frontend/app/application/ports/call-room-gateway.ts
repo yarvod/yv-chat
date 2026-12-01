@@ -2,6 +2,7 @@ import type {
   CallRoom,
   CallRoomGuest,
   CallRoomGuestAccess,
+  CallRoomIceServer,
   CallRoomSettings,
   CallRoomWithLink,
 } from '../../domain/calls/call-room'
@@ -18,4 +19,6 @@ export interface CallRoomGateway {
   endCall(roomId: string): Promise<void>
   join(linkSecret: string, displayName: string): Promise<CallRoomGuestAccess>
   currentGuestAccess(): Promise<CallRoomGuestAccess | null>
+  /** Owner or approved guest only; relay credentials are short-lived. */
+  iceServers(roomId: string): Promise<CallRoomIceServer[]>
 }

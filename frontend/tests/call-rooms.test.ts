@@ -270,6 +270,14 @@ describe('call room UI', () => {
     vi.stubGlobal('useNuxtApp', () => ({
       $frontend: {
         createCallRoomSession: () => service,
+        createRoomCall: () => ({
+          state: { media: 'idle', mediaError: null, microphoneEnabled: false, cameraEnabled: false, screenSharing: false, remotes: [] },
+          preview: {} as MediaStream,
+          screenShareSupported: false,
+          subscribe: () => () => undefined,
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
         consumeCallRoomLinkFragment: { execute: vi.fn(() => 'link-secret-value') },
         getCallRoomGuestAccess: { execute: vi.fn(async () => null) },
         joinCallRoom: { execute: join },

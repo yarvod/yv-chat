@@ -1,4 +1,6 @@
 import type { CallRoomSessionEnd, CallRoomSessionState } from '../../application/calls/rooms/call-room-session-service'
+import type { RoomMediaError } from '../../application/calls/rooms/room-call-service'
+import type { RoomPeerState } from '../../application/ports/room-call-media'
 import type { CallRoom } from '../../domain/calls/call-room'
 
 export const ROOM_SECURITY_NOTE = 'Соединение шифруется, но собеседник не проверен.'
@@ -42,4 +44,25 @@ export function callRoomStatusText(state: CallRoomSessionState): string {
 export function formatRoomDate(value: string): string {
   return new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })
     .format(new Date(value))
+}
+
+export function roomMediaErrorText(error: RoomMediaError): string {
+  switch (error) {
+    case 'microphone_denied': return 'Нет доступа к микрофону: вас не слышно, но вы слышите остальных. Разрешите микрофон в настройках браузера.'
+    case 'camera_failed': return 'Не удалось включить камеру. Проверьте разрешение и не занята ли она другим приложением.'
+    case 'screen_failed': return 'Показ экрана отменён или запрещён системой.'
+    case 'calls_unavailable': return 'Звонки сейчас недоступны на сервере.'
+  }
+}
+
+export function roomPeerStateText(state: RoomPeerState, connected: boolean): string | null {
+  if (!connected) return 'переподключается…'
+  switch (state) {
+    case 'connecting': return 'соединяем…'
+    case 'reconnecting': return 'восстанавливаем связь…'
+    case 'failed': return 'нет связи'
+    case 'connected':
+    case 'closed':
+      return null
+  }
 }
