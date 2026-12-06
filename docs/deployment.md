@@ -11,7 +11,26 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — WP-153 MLS delivery stability and WP-154 call reliability
+## Latest rollout — WP-159 call audio, ringback, mobile chat selection and TURN quota
+
+- Deployed on 2026-12-06 from `4d8d989143ba53f0ee1ec55eddff696b19399aa3` (includes
+  `1c91f83`).
+  [Production workflow 47649794189](https://github.com/yarvod/yv-chat/actions/runs/47649794189)
+  passed repository verification, dependency audit, both image builds and rollout;
+  CI run `47649794356` also passed. The first attempt (`47648804242`, `1c91f83`)
+  stopped at the dependency audit before building, so production stayed unchanged
+  until the `tar` override and lockfile refresh (BUG-167).
+- Both public origins returned API health 200; frontend, API and cleanup run
+  `sha-4d8d989`.
+- coturn `user-quota` raised from 4 to 16 on the host before the rollout (backup
+  `/opt/yv-chat-coturn/turnserver.conf.bak-20261206-114501`); `verify.sh` passes
+  after the restart. Listeners, secret parity and the TLS certificate (valid until
+  2027-01-10) were checked read-only.
+- Physical checks pending: call between a computer and a phone answered from a
+  notification (audio both ways, ringback loudness), and chat selection by tap on a
+  cold start.
+
+## Prior rollout — WP-153 MLS delivery stability and WP-154 call reliability
 
 - Deployed on 2026-11-28 from `d69fa57e4ba11c6adecfcfce6e02423691a14e3c`
   (includes `267cac7`).
