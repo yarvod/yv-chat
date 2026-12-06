@@ -49,5 +49,8 @@
     "typescript": "^5.9.2",
     "vitest": "^4.1.12",
     "vue-tsc": "^3.0.6"
+  },
+  "overrides": {
+    "tar": "^8.1.3"
   }
 }

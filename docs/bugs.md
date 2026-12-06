@@ -4,6 +4,17 @@
 
 ## Active
 
+### BUG-167 — Production audit блокировал деплой WP-159
+
+Статус: **исправлено в WP-159**.
+Деплой `1c91f83` (workflow `47648804242`) остановился на `npm audit --audit-level=high`:
+после прошлого релиза опубликованы уязвимости в `tar`, `ws`, `terser` и других
+транзитивных пакетах (3 high, 1 critical). `npm audit fix` закрыл всё, кроме `tar`:
+`@capacitor/cli` и `@mapbox/node-pre-gyp` требуют `tar@^7`, а исправление есть только
+в 8.x. Добавлен `overrides.tar = ^8.1.3`: оба пакета используют только `tar.create`/
+`tar.extract` основного экспорта, Node 24 удовлетворяет `engines >=22`. Чистая
+установка, lint, typecheck, vitest и build проходят; audit — 0 high, 0 critical.
+
 ### BUG-166 — coturn отбрасывал часть relay-выделений у устройств с VPN
 
 Статус: **исправлено в production 2026-12-06** (конфиг coturn, бэкап
