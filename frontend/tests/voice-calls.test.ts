@@ -476,15 +476,9 @@ describe('browser voice calls', () => {
     service.subscribe(value => { latest = value })
 
     await service.start(CONVERSATION, BOB_USER)
-    expect(native.activate).toHaveBeenCalledWith(false)
-    expect(latest).toMatchObject({
-      audioOutputSupported: true,
-      audioOutputPickerSupported: false,
-      selectedAudioOutputId: '',
-    })
-    await service.selectAudioOutput('native:earpiece')
-    expect(native.selectRoute).toHaveBeenCalledWith('earpiece')
-    expect(latest).toMatchObject({ selectedAudioOutputId: 'native:earpiece' })
+    // While it rings the caller stays on the normal media route, so the
+    // ringback is loud instead of coming out of the quiet earpiece.
+    expect(native.activate).not.toHaveBeenCalled()
 
     const offer = signals.find(signal => signal.type === 'call_offer')!
     await service.apply({
@@ -503,11 +497,111 @@ describe('browser voice calls', () => {
     const peer = FakePeerConnection.instances[0]!
     peer.connectionState = 'connected'
     peer.dispatchEvent(new Event('connectionstatechange'))
+    await vi.waitFor(() => expect(native.activate).toHaveBeenCalledWith(false))
+    await vi.waitFor(() => expect(latest).toMatchObject({
+      audioOutputSupported: true,
+      audioOutputPickerSupported: false,
+      selectedAudioOutputId: '',
+    }))
+    await service.selectAudioOutput('native:earpiece')
+    expect(native.selectRoute).toHaveBeenCalledWith('earpiece')
+    expect(latest).toMatchObject({ selectedAudioOutputId: 'native:earpiece' })
     await vi.waitFor(() => expect(native.setProximity).toHaveBeenCalledWith(true))
 
     service.hangup()
     await vi.waitFor(() => expect(native.deactivate).toHaveBeenCalledOnce())
     expect(native.setProximity).toHaveBeenCalledWith(false)
+  })
+
+  it('unlocks remote playback synchronously inside the call click', () => {
+    const service = new BrowserVoiceCallService(
+      signaling, config, fakeIdentity(), ALICE_USER, ALICE_DEVICE, null, fakeTones(),
+    )
+    void service.start(CONVERSATION, BOB_USER)
+    // No await yet: the element exists and play() ran within the user gesture.
+    expect(FakeAudio.instances).toHaveLength(1)
+    expect(FakeAudio.instances[0]?.play).toHaveBeenCalledOnce()
+    service.hangup()
+  })
+
+  it('keeps the blocked-speaker hint after connecting and clears it once playback starts', async () => {
+    const service = new BrowserVoiceCallService(
+      signaling, config, fakeIdentity(), ALICE_USER, ALICE_DEVICE, null, fakeTones(),
+    )
+    let latest: { phase: string, notice: string | null } | null = null
+    service.subscribe(value => { latest = value })
+    await service.start(CONVERSATION, BOB_USER)
+    const audio = FakeAudio.instances[0]!
+    audio.play.mockRejectedValue(new DOMException('blocked', 'NotAllowedError'))
+    const offer = signals.find(signal => signal.type === 'call_offer')!
+    await service.apply({
+      type: 'call_answer',
+      version: 2,
+      eventId: 'event',
+      conversationId: CONVERSATION,
+      callId: offer.call_id,
+      actorUserId: BOB_USER,
+      actorDeviceId: BOB_DEVICE,
+      sdp: 'answer-sdp',
+      candidate: null,
+      reason: null,
+      identitySignature: '07'.repeat(64),
+    })
+    const peer = FakePeerConnection.instances[0]!
+    peer.connectionState = 'connected'
+    peer.dispatchEvent(new Event('connectionstatechange'))
+
+    await vi.waitFor(() => expect(latest).toMatchObject({
+      phase: 'active',
+      notice: 'Нажмите на экран, чтобы включить звук',
+    }))
+    audio.play.mockResolvedValue(undefined)
+    service.resumeAudio()
+    await vi.waitFor(() => expect(latest).toMatchObject({ phase: 'active', notice: null }))
+    service.hangup()
+  })
+
+  it('reports silence when no remote audio arrives after connecting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const service = new BrowserVoiceCallService(
+        signaling, config, fakeIdentity(), ALICE_USER, ALICE_DEVICE, null, fakeTones(),
+      )
+      let latest: { phase: string, notice: string | null } | null = null
+      service.subscribe(value => { latest = value })
+      await service.start(CONVERSATION, BOB_USER)
+      const offer = signals.find(signal => signal.type === 'call_offer')!
+      await service.apply({
+        type: 'call_answer',
+        version: 2,
+        eventId: 'event',
+        conversationId: CONVERSATION,
+        callId: offer.call_id,
+        actorUserId: BOB_USER,
+        actorDeviceId: BOB_DEVICE,
+        sdp: 'answer-sdp',
+        candidate: null,
+        reason: null,
+        identitySignature: '07'.repeat(64),
+      })
+      const peer = FakePeerConnection.instances[0]! as FakePeerConnection & {
+        getStats: () => Promise<Map<string, Record<string, unknown>>>
+      }
+      peer.getStats = async () => new Map([
+        ['in', { type: 'inbound-rtp', kind: 'audio', packetsReceived: 0 }],
+        ['out', { type: 'outbound-rtp', kind: 'audio', packetsSent: 120 }],
+      ])
+      peer.connectionState = 'connected'
+      peer.dispatchEvent(new Event('connectionstatechange'))
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(latest).toMatchObject({
+        phase: 'active',
+        notice: 'Звук от собеседника не доходит. Проверьте сеть или позвоните ещё раз',
+      })
+      service.hangup()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does not request microphone until an incoming call is accepted', async () => {

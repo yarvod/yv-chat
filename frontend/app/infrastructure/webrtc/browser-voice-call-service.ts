@@ -57,6 +57,10 @@ const VIDEO_MAX_BITRATE = 1_200_000
 const CALL_CONNECTION_TIMEOUT_MS = 30_000
 const CALL_RECONNECT_TIMEOUT_MS = 15_000
 const MAX_BUFFERED_ICE_CANDIDATES = 64
+const AUDIO_BLOCKED_NOTICE = 'Нажмите на экран, чтобы включить звук'
+const MEDIA_CHECK_DELAY_MS = 6_000
+const NO_INCOMING_AUDIO_NOTICE = 'Звук от собеседника не доходит. Проверьте сеть или позвоните ещё раз'
+const NO_OUTGOING_AUDIO_NOTICE = 'Ваш микрофон не передаёт звук. Проверьте разрешение на микрофон'
 // A terminal signal that could not be sent (socket closed) is retried on the
 // next realtime open, so the server does not keep a stale call that blocks the
 // next call in the conversation. The server forgets ringing calls after 60 s.
@@ -128,6 +132,9 @@ export class BrowserVoiceCallService {
   private peer: RTCPeerConnection | null = null
   private localStream: MediaStream | null = null
   private remoteAudio: HTMLAudioElement | null = null
+  private remoteAudioStream: MediaStream | null = null
+  private remoteAudioBlocked = false
+  private mediaCheckTimer: ReturnType<typeof setTimeout> | null = null
   private remoteMediaStream: MediaStream | null = null
   private cameraStream: MediaStream | null = null
   private screenStream: MediaStream | null = null
@@ -187,6 +194,8 @@ export class BrowserVoiceCallService {
     this.cleanup()
     const generation = this.operationGeneration
     this.tones.unlock()
+    // Unlock remote playback inside the click, before any await expires it.
+    this.primeRemoteAudio()
     const callId = crypto.randomUUID()
     this.caller = true
     this.offerSent = false
@@ -277,6 +286,8 @@ export class BrowserVoiceCallService {
     const conversationId = this.state.conversationId
     const callId = this.state.callId
     this.tones.unlock()
+    // Unlock remote playback inside the tap, before any await expires it.
+    this.primeRemoteAudio()
     this.tones.stop()
     this.clearRingTimeout()
     this.update({ ...this.state, phase: 'connecting', notice: 'Соединяем…' })
@@ -531,7 +542,7 @@ export class BrowserVoiceCallService {
 
   resumeAudio(): void {
     this.tones.unlock()
-    void this.remoteAudio?.play().catch(() => undefined)
+    this.playRemoteAudio()
   }
 
   reset(): void {
@@ -801,7 +812,10 @@ export class BrowserVoiceCallService {
       return null
     }
     this.localStream = localStream
-    await this.activateNativeAudio()
+    // The caller keeps the normal media route while it rings, so ringback is
+    // played loudly instead of through the quiet earpiece; the call route is
+    // switched on when the call connects.
+    if (!this.caller) await this.activateNativeAudio()
     if (generation !== this.operationGeneration) return null
     const peer = new RTCPeerConnection(loaded.configuration)
     this.peer = peer
@@ -828,11 +842,8 @@ export class BrowserVoiceCallService {
       remoteVideoEnabled: false,
     })
     this.remoteMediaStream = new MediaStream()
-    this.remoteAudio = new Audio()
-    this.remoteAudio.autoplay = true
     // An audio element must not also consume the remote video track.
-    const remoteAudioStream = new MediaStream()
-    this.remoteAudio.srcObject = remoteAudioStream
+    const remoteAudioStream = this.primeRemoteAudio()
     await this.refreshAudioOutputs()
     if (generation !== this.operationGeneration) return null
     if (!this.listeningForDeviceChanges) {
@@ -865,9 +876,7 @@ export class BrowserVoiceCallService {
         if (!remoteAudioStream.getTracks().some(track => track.id === event.track.id)) {
           remoteAudioStream.addTrack(event.track)
         }
-        void this.remoteAudio.play().catch(() => {
-          this.update({ ...this.state, notice: 'Нажмите на экран, чтобы включить звук' })
-        })
+        this.playRemoteAudio()
       }
     })
     peer.addEventListener('icecandidate', event => {
@@ -886,8 +895,21 @@ export class BrowserVoiceCallService {
           this.fail('Не удалось подтвердить устройство собеседника', true)
           return
         }
-        this.update({ ...this.state, phase: 'active', startedAt: this.connectedAt, notice: null })
-        void this.syncNativeProximity()
+        this.update({
+          ...this.state,
+          phase: 'active',
+          startedAt: this.connectedAt,
+          // A blocked speaker must stay visible: "connected" with silence is the
+          // worst outcome, so the hint is never replaced by the connected state.
+          notice: this.remoteAudioBlocked ? AUDIO_BLOCKED_NOTICE : null,
+        })
+        this.playRemoteAudio()
+        this.armMediaCheck(peer)
+        if (this.caller) {
+          void this.activateNativeAudio().then(() => this.syncNativeProximity())
+        } else {
+          void this.syncNativeProximity()
+        }
       } else if (peer.connectionState === 'disconnected') {
         this.update({
           ...this.state,
@@ -926,6 +948,89 @@ export class BrowserVoiceCallService {
       screenShareSupported: typeof (navigator.mediaDevices as ScreenCaptureMediaDevices)
         .getDisplayMedia === 'function',
     })
+  }
+
+  /**
+   * Create the remote audio element and start it on an empty stream. Called
+   * synchronously from the user's click so mobile browsers and WebViews keep
+   * the element unlocked; the remote track is attached later.
+   */
+  private primeRemoteAudio(): MediaStream {
+    if (this.remoteAudio && this.remoteAudioStream) return this.remoteAudioStream
+    const stream = new MediaStream()
+    const audio = new Audio()
+    audio.autoplay = true
+    audio.srcObject = stream
+    this.remoteAudio = audio
+    this.remoteAudioStream = stream
+    this.remoteAudioBlocked = false
+    this.playRemoteAudio(false)
+    return stream
+  }
+
+  private playRemoteAudio(reportBlocked = true): void {
+    const audio = this.remoteAudio
+    if (!audio) return
+    const blocked = (): void => {
+      if (!reportBlocked || this.remoteAudio !== audio) return
+      this.remoteAudioBlocked = true
+      if (this.state.phase === 'connecting' || this.state.phase === 'active') {
+        this.update({ ...this.state, notice: AUDIO_BLOCKED_NOTICE })
+      }
+    }
+    let playback: Promise<void> | undefined
+    try {
+      playback = audio.play()
+    } catch {
+      blocked()
+      return
+    }
+    void Promise.resolve(playback).then(() => {
+      if (this.remoteAudio !== audio || !this.remoteAudioBlocked) return
+      this.remoteAudioBlocked = false
+      if (this.state.notice === AUDIO_BLOCKED_NOTICE) this.update({ ...this.state, notice: null })
+    }, blocked)
+  }
+
+  /** After connecting, verify audio really flows both ways and say so if not. */
+  private armMediaCheck(peer: RTCPeerConnection): void {
+    this.clearMediaCheck()
+    if (typeof peer.getStats !== 'function') return
+    this.mediaCheckTimer = setTimeout(() => {
+      this.mediaCheckTimer = null
+      void this.checkMediaFlow(peer)
+    }, MEDIA_CHECK_DELAY_MS)
+  }
+
+  private async checkMediaFlow(peer: RTCPeerConnection): Promise<void> {
+    if (this.peer !== peer || this.state.phase !== 'active') return
+    let received = 0
+    let sent = 0
+    try {
+      const report = await peer.getStats()
+      report.forEach(stat => {
+        const item = stat as { type?: string, kind?: string, mediaType?: string, packetsReceived?: number, packetsSent?: number }
+        const audio = item.kind === 'audio' || item.mediaType === 'audio'
+        if (!audio) return
+        if (item.type === 'inbound-rtp') received += item.packetsReceived ?? 0
+        if (item.type === 'outbound-rtp') sent += item.packetsSent ?? 0
+      })
+    } catch {
+      return
+    }
+    if (this.peer !== peer || this.state.phase !== 'active') return
+    const microphone = this.localStream?.getAudioTracks()[0]
+    const microphoneLive = microphone !== undefined && microphone.readyState === 'live'
+    if (received === 0) {
+      this.update({ ...this.state, notice: NO_INCOMING_AUDIO_NOTICE })
+    } else if (sent === 0 || !microphoneLive) {
+      this.update({ ...this.state, notice: NO_OUTGOING_AUDIO_NOTICE })
+    }
+  }
+
+  private clearMediaCheck(): void {
+    if (this.mediaCheckTimer !== null) clearTimeout(this.mediaCheckTimer)
+    this.mediaCheckTimer = null
   }
 
   private async flushCandidates(): Promise<void> {
@@ -1357,8 +1462,11 @@ export class BrowserVoiceCallService {
     this.detachRemoteVideoListeners()
     if (this.remoteVideoElement) this.remoteVideoElement.srcObject = null
     this.remoteMediaStream = null
+    this.clearMediaCheck()
     if (this.remoteAudio) this.remoteAudio.srcObject = null
     this.remoteAudio = null
+    this.remoteAudioStream = null
+    this.remoteAudioBlocked = false
     this.pendingOffer = null
     this.localOffer = null
     this.pendingCandidates = []

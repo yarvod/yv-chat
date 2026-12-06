@@ -54,15 +54,37 @@ const callState = ref<VoiceCallState>(callsState())
 const callMinimized = ref(false)
 const conversationDetailsOpen = ref(false)
 const openingConversationId = ref<string | null>(null)
+const startupConversationId = selectedConversationId(route.query.conversation)
+const startupMessageId = selectedMessageId(route.query.message)
+const routeSelectionReady = ref(false)
+const routeConversationId = computed(() => selectedConversationId(route.query.conversation))
 const mobilePane = computed<'list' | 'conversation'>(() => (
-  selectedConversationId(route.query.conversation)
-    ? 'conversation'
-    : 'list'
+  routeConversationId.value ? 'conversation' : 'list'
+))
+// The list is interactive while the startup load still runs in the background, and
+// the messenger meanwhile keeps its startup default conversation active. Until the
+// tapped (route) conversation becomes active, show a neutral opening state instead
+// of that other conversation.
+const routeConversationPending = computed(() => (
+  !routeSelectionReady.value
+  && routeConversationId.value !== null
+  && routeConversationId.value !== messenger.state.activeConversationId
+))
+const sidebarActiveConversationId = computed(() => (
+  routeConversationPending.value ? routeConversationId.value : messenger.state.activeConversationId
+))
+// A tap made after hydration opens without waiting for the whole startup load.
+// Unknown conversations keep the post-load redirect decision, and a startup that
+// targets a message keeps that target until the load settles.
+const startupTapReady = computed(() => (
+  routeConversationPending.value
+  && startupMessageId === null
+  && messenger.state.phase !== 'loading'
+  && messenger.state.conversations.some(item => item.conversationId === routeConversationId.value)
 ))
 let unsubscribeTyping: (() => void) | null = null
 let unsubscribePresence: (() => void) | null = null
 let unsubscribeCalls: (() => void) | null = null
-let routeSelectionReady = false
 
 function callsState() {
   return {
@@ -283,8 +305,6 @@ async function closeConversation(): Promise<void> {
 }
 
 onMounted(async () => {
-  const requestedConversation = selectedConversationId(route.query.conversation)
-  const requestedMessage = selectedMessageId(route.query.message)
   unsubscribeTyping = typing.subscribe(indicators => {
     typingIndicators.value = indicators
   })
@@ -312,18 +332,22 @@ onMounted(async () => {
     },
     frame => { void calls.apply(frame).catch(() => calls.hangup()) },
   )
-  await messenger.load(requestedConversation, requestedMessage)
+  await messenger.load(startupConversationId, startupMessageId)
   await applyRouteSelection()
-  routeSelectionReady = true
+  routeSelectionReady.value = true
   await realtime.catchUpNow()
 })
 
 watch(
   () => [route.query.conversation, route.query.message] as const,
   () => {
-    if (routeSelectionReady) void applyRouteSelection()
+    if (routeSelectionReady.value) void applyRouteSelection()
   },
 )
+
+watch(startupTapReady, ready => {
+  if (ready) void applyRouteSelection()
+})
 
 watch(
   () => callState.value.callId,
@@ -403,7 +427,7 @@ onBeforeUnmount(() => {
       :user="user"
       :conversations="messenger.state.conversations"
       :directory="messenger.state.directory"
-      :active-conversation-id="messenger.state.activeConversationId"
+      :active-conversation-id="sidebarActiveConversationId"
       :read-states="messenger.state.readStates"
       :presence-indicators="presenceIndicators"
       :creating="messenger.state.creating"
@@ -413,9 +437,13 @@ onBeforeUnmount(() => {
       @group="createGroup"
     />
 
-    <div v-if="messenger.state.phase === 'loading'" class="conversation-placeholder" aria-live="polite">
+    <div
+      v-if="messenger.state.phase === 'loading' || routeConversationPending"
+      class="conversation-placeholder"
+      aria-live="polite"
+    >
       <span class="loading-orbit" aria-hidden="true" />
-      <p>Загружаем диалоги…</p>
+      <p>{{ messenger.state.phase === 'loading' ? 'Загружаем диалоги…' : 'Открываем диалог…' }}</p>
     </div>
     <div v-else class="workspace-main">
       <p v-if="workspaceNotice" class="workspace-message" role="alert">

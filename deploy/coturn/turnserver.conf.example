@@ -26,7 +26,10 @@ stale-nonce=600
 unauthorized-ratelimit
 unauthorized-ratelimit-rps=10
 stateless-nonce
-user-quota=4
+# Browsers allocate one relay per (network interface x TURN URL): a laptop with a
+# VPN TUN interface plus Wi-Fi and three TURN URLs needs six. A quota of 4 silently
+# dropped the allocations of exactly such devices (BUG-166).
+user-quota=16
 total-quota=64
 # Audio-only WebRTC remains far below 256 KiB/s per allocation. The aggregate
 # cap bounds damage from leaked temporary credentials while leaving room for
