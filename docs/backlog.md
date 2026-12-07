@@ -50,8 +50,8 @@ controls. Encrypted OPFS cache, byte-bounded eviction и safe device clear уж�
 authenticated call identity, video calls, затем screen sharing. Эти задачи не должны
 вытеснять recovery, backup, local storage или attachment security.
 
-`BL-086` — комнаты звонков по ссылке с гостями — взят в работу по прямому запросу
-владельца продукта (`WP-155`). Он не меняет существующие direct-звонки.
+`BL-086` — комнаты звонков по ссылке с гостями — развернут 2026-12-08 по прямому
+запросу владельца продукта (`WP-155`–`WP-160`). Он не меняет существующие direct-звонки.
 
 ## Frontend application и administration
 
@@ -912,7 +912,8 @@ System audio не входит в этот slice, microphone audio продол�
 
 ### BL-086 — Комнаты звонков по ссылке с гостями
 
-Статус: **в работе**. Решение: [ADR-0007](adr/0007-call-rooms-guest-access.md).
+Статус: **развернуто** 2026-12-08 (`WP-155`–`WP-160`, `1302870`); физическая проверка
+на устройствах ожидается. Решение: [ADR-0007](adr/0007-call-rooms-guest-access.md).
 Slice 1 `WP-155` реализован (`cf97153`): локально backend 349 passed; PostgreSQL
 upgrade и тест конкурентного входа ждут CI. Slice 2 `WP-156` (живой звонок,
 WebSocket комнаты, одобрение, ICE-конфиг) реализован; PostgreSQL-тесты ждут CI.

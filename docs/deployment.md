@@ -11,7 +11,27 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — WP-159 call audio, ringback, mobile chat selection and TURN quota
+## Latest rollout — WP-160 link-based call rooms (BL-086)
+
+- Deployed on 2026-12-08 from `13028701610a4632ddd715b38dafd92f7dd4d48e` (rooms slices
+  `WP-155`–`WP-158` plus the pre-release review fixes `BUG-168`).
+  [Production workflow 47937060289](https://github.com/yarvod/yv-chat/actions/runs/47937060289)
+  passed verification with PostgreSQL (including the room repository and concurrent
+  join tests), dependency audit, both image builds and rollout; CI `47937060311` passed.
+- Migration `0031_call_rooms` is `head`. Frontend, API and cleanup run `sha-1302870`.
+- Host Nginx, applied before the rollout with backups `*.before-rooms-1302870`:
+  zone `yv_chat_call_room_join_per_ip` (10 r/m) in `conf.d/chat.yoowee.ru.conf` and
+  `location = /api/v1/call-rooms/join` (burst 5, `client_max_body_size 4k`) in
+  `snippets/yv-chat-server.conf` for both origins; `nginx -t` passed, reload done.
+- Production probes: health 200 on both origins, `/call` 200, anonymous room list and
+  guest access 401, join without Origin 403, unknown link 404, join burst returns 429
+  after the budget, room socket without Origin 403, with Origin and no credential
+  `101` followed by close `4401`; the messenger realtime socket is unchanged.
+- Physical checks pending: owner creates a room, a guest without an account opens the
+  link on a phone, approval, audio/video/screen share both ways, reload and network
+  switch recovery.
+
+## Prior rollout — WP-159 call audio, ringback, mobile chat selection and TURN quota
 
 - Deployed on 2026-12-06 from `4d8d989143ba53f0ee1ec55eddff696b19399aa3` (includes
   `1c91f83`).
@@ -436,10 +456,10 @@ The manually maintained production ingress must preserve this application contra
 - the device-pairing route accepts the bounded encrypted history envelope (currently
   `704k`) while the overall body limit remains compatible with application media limits;
 - camera/microphone permissions, CSP, rate limits and TLS policy are reviewed manually;
-- before call rooms (ADR-0007, `BL-086`) are enabled for users, the exact location
-  `/api/v1/call-rooms/join` gets its own small per-IP `limit_req` zone (local mirror:
-  10 requests/minute, burst 5) and a `4k` body limit. It is the public guest entry and
-  must not share the general API budget.
+- the exact location `/api/v1/call-rooms/join` (ADR-0007, `BL-086`) keeps its own
+  per-IP `limit_req` zone `yv_chat_call_room_join_per_ip` (10 requests/minute,
+  burst 5) and a `4k` body limit (applied 2026-12-08). It is the public guest entry
+  and must not share the general API budget.
 
 Browser cookies, Service Worker, IndexedDB and E2EE device state remain origin-scoped:
 signing in on the second domain creates a separate browser session/device and does not
