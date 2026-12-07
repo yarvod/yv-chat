@@ -5,6 +5,7 @@ direct-call signaling never reaches this one.
 """
 
 import asyncio
+import json
 from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
@@ -68,6 +69,8 @@ REMOVED_CLOSE = 4410
 RATE_LIMIT_CLOSE = 4429
 
 MAX_SIGNAL_PAYLOAD_LENGTH = 65_536
+# Bound JSON parsing before any schema check; a signal frame stays well below this.
+MAX_FRAME_LENGTH = 131_072
 SIGNAL_WINDOW_SECONDS = 10.0
 MAX_SIGNALS_PER_WINDOW = 400
 
@@ -134,7 +137,7 @@ async def _revalidate(
     websocket: WebSocket,
     settings: AppSettings,
     principal: _Principal,
-) -> None:
+) -> CallRoomEntry:
     """Raise when the session, the room or the guest access is no longer valid."""
     async with websocket.state.dishka_container(scope=Scope.REQUEST) as request_container:
         user_id: UUID | None = None
@@ -164,6 +167,33 @@ async def _revalidate(
         )
     if entry.identity != principal.entry.identity:
         raise CallRoomEntryDeniedError("call room identity changed")
+    return entry
+
+
+async def _reconcile_access(
+    websocket: WebSocket,
+    settings: AppSettings,
+    principal: _Principal,
+    coordinator: CallRoomSessionCoordinator,
+    connection_id: UUID,
+    send_lock: asyncio.Lock,
+) -> bool:
+    """Re-read durable access; remove a revoked participant, seat a newly approved one.
+
+    Runs right after connecting as well as periodically, so an admit or revoke that
+    committed between the handshake check and `connect` is never missed.
+    """
+    try:
+        entry = await _revalidate(websocket, settings, principal)
+    except (CallRoomEntryDeniedError, SessionNotAuthenticatedError):
+        await coordinator.leave(connection_id, reason=CallLeaveReason.REVOKED)
+        async with send_lock:
+            await websocket.send_json(event_payload(RemovedEvent(CallRemovalReason.REVOKED)))
+            await websocket.close(code=REMOVED_CLOSE)
+        return False
+    if entry.role is CallParticipantRole.GUEST and entry.approved and entry.guest_id is not None:
+        await coordinator.grant(entry.room_id, entry.guest_id)
+    return True
 
 
 def _participant(view: CallParticipantView) -> dict[str, JsonValue]:
@@ -275,8 +305,17 @@ async def _receive_frames(
 ) -> None:
     while True:
         try:
-            payload = await websocket.receive_json()
-        except (TypeError, ValueError):
+            raw = await websocket.receive_text()
+        except KeyError:
+            # A binary frame has no text payload.
+            await websocket.close(code=INVALID_PAYLOAD_CLOSE)
+            return
+        if len(raw) > MAX_FRAME_LENGTH:
+            await websocket.close(code=INVALID_PAYLOAD_CLOSE)
+            return
+        try:
+            payload = json.loads(raw)
+        except (ValueError, RecursionError):
             await websocket.close(code=INVALID_PAYLOAD_CLOSE)
             return
         if payload == {"type": "pong"}:
@@ -325,15 +364,9 @@ async def _monitor_connection(
         await asyncio.sleep(max(0, min(next_heartbeat, next_validation) - monotonic()))
         now = monotonic()
         if now >= next_validation:
-            try:
-                await _revalidate(websocket, settings, principal)
-            except (CallRoomEntryDeniedError, SessionNotAuthenticatedError):
-                await coordinator.leave(connection_id, reason=CallLeaveReason.REVOKED)
-                async with send_lock:
-                    await websocket.send_json(
-                        event_payload(RemovedEvent(CallRemovalReason.REVOKED))
-                    )
-                    await websocket.close(code=REMOVED_CLOSE)
+            if not await _reconcile_access(
+                websocket, settings, principal, coordinator, connection_id, send_lock
+            ):
                 return
             next_validation = now + validation_interval
         if now >= next_heartbeat:
@@ -360,12 +393,16 @@ async def room_call_session(
     except HTTPException:
         await websocket.close(code=FORBIDDEN_CLOSE)
         return
+    # Denials after a valid Origin are sent after accept: a close before accept is an
+    # HTTP 403 that browsers report as 1006, and the client would retry forever.
     if not settings.calls_enabled:
+        await websocket.accept()
         await websocket.close(code=FORBIDDEN_CLOSE)
         return
     try:
         principal = await _authorize(websocket, settings, room_id)
     except CallRoomEntryDeniedError:
+        await websocket.accept()
         await websocket.close(code=UNAUTHORIZED_CLOSE)
         return
 
@@ -377,6 +414,10 @@ async def room_call_session(
         now = monotonic()
         state = _ConnectionState(pong_seen_at=now, window_started_at=now)
         send_lock = asyncio.Lock()
+        if not await _reconcile_access(
+            websocket, settings, principal, coordinator, connection_id, send_lock
+        ):
+            return
         tasks = {
             asyncio.create_task(_send_events(websocket, connection, send_lock)),
             asyncio.create_task(_receive_frames(websocket, coordinator, connection_id, state)),

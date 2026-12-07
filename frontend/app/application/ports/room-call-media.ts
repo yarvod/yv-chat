@@ -13,8 +13,12 @@ export interface RoomLocalMediaStatus {
 }
 
 export interface RoomLocalMedia {
-  /** Local preview: the microphone plus the current camera or screen track. */
-  readonly preview: MediaStream
+  /**
+   * Local preview stream holding the current camera or screen track (never the
+   * microphone). A new stream object is returned after every change so views
+   * re-attach it.
+   */
+  preview(): MediaStream
   /** Whether this platform exposes a system screen picker at all. */
   readonly screenShareSupported: boolean
   startMicrophone(): Promise<void>

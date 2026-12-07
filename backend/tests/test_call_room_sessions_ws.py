@@ -81,17 +81,19 @@ def test_room_socket_requires_exact_origin_and_room_credential() -> None:
         for headers, target, code in cases:
             with (
                 pytest.raises(WebSocketDisconnect) as closed,
-                guest.websocket_connect(target, headers=headers),
+                guest.websocket_connect(target, headers=headers) as socket,
             ):
-                pass
+                socket.receive_json()
             assert closed.value.code == code
 
         # The guest credential never opens the messenger socket.
         with (
             pytest.raises(WebSocketDisconnect) as messenger,
-            guest.websocket_connect("/api/v1/realtime", headers=guest_socket_headers(guest)),
+            guest.websocket_connect(
+                "/api/v1/realtime", headers=guest_socket_headers(guest)
+            ) as socket,
         ):
-            pass
+            socket.receive_json()
         assert messenger.value.code == 4401
 
 
@@ -204,7 +206,27 @@ def test_owner_ends_call_and_malformed_signal_closes_only_sender() -> None:
         # Ending revoked the guest's access; the cookie no longer opens the room.
         with (
             pytest.raises(WebSocketDisconnect) as denied,
-            guest.websocket_connect(path, headers=guest_socket_headers(guest)),
+            guest.websocket_connect(path, headers=guest_socket_headers(guest)) as socket,
         ):
-            pass
+            socket.receive_json()
         assert denied.value.code == 4401
+
+
+def test_oversized_or_binary_frames_close_only_the_sender() -> None:
+    application, _, _ = build_test_application()
+    with (
+        TestClient(application, base_url=ORIGIN) as owner,
+    ):
+        login(owner)
+        room_id, _ = create_room(owner)
+        path = f"/api/v1/call-sessions/rooms/{room_id}"
+        for frame in ("x" * 200_000, b"binary"):
+            with owner.websocket_connect(path, headers=owner_socket_headers(owner)) as socket:
+                receive(socket, "session_state")
+                if isinstance(frame, bytes):
+                    socket.send_bytes(frame)
+                else:
+                    socket.send_text(frame)
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    socket.receive_json()
+                assert closed.value.code == 4400

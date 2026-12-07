@@ -112,14 +112,24 @@ export class CallRoomSessionService {
   private open(): void {
     const roomId = this.roomId
     if (roomId === null) return
-    this.connection = this.gateway.connect(roomId, {
+    // Callbacks of a superseded socket are ignored, so an orphan can neither end
+    // the session (e.g. as `replaced`) nor drop the live connection.
+    let connection: CallRoomSessionConnection | null = null
+    const current = (): boolean => connection !== null && this.connection === connection
+    connection = this.gateway.connect(roomId, {
       onOpen: () => {
+        if (!current()) return
         this.attempt = 0
         this.update({ ...this.current, connection: 'open' })
       },
-      onFrame: frame => this.apply(frame),
-      onClose: close => this.closed(close),
+      onFrame: frame => {
+        if (current()) this.apply(frame)
+      },
+      onClose: close => {
+        if (current()) this.closed(close)
+      },
     })
+    this.connection = connection
   }
 
   private apply(frame: IncomingFrame): void {
@@ -193,6 +203,8 @@ export class CallRoomSessionService {
   }
 
   private reconnectNow(): void {
+    // An attempt that is still connecting is left alone instead of duplicated.
+    if (this.connection !== null) return
     this.reconnectTask?.cancel()
     this.reconnectTask = null
     this.open()

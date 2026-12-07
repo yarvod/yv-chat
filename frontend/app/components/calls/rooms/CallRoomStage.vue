@@ -7,7 +7,7 @@ import RoomVideoTile from './RoomVideoTile.vue'
 
 const props = defineProps<{
   call: RoomCallState
-  preview: MediaStream
+  preview: MediaStream | null
   localName: string
   screenShareSupported: boolean
 }>()

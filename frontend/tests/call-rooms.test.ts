@@ -184,6 +184,8 @@ describe('call room session service', () => {
     expect(service.state.participants).toEqual([])
 
     gateway.last.onClose({ unauthorized: false, code: 1006 })
+    scheduler.scheduled[0]?.callback()
+    expect(gateway.connections).toHaveLength(2)
     gateway.last.onClose({ unauthorized: false, code: 1006 })
     expect(service.state.connection).toBe('reconnecting')
     expect(scheduler.scheduled.map(item => item.delayMs)).toEqual([
@@ -192,8 +194,31 @@ describe('call room session service', () => {
     ])
 
     network.listener?.(true)
-    expect(gateway.connections).toHaveLength(2)
+    expect(gateway.connections).toHaveLength(3)
     expect(scheduler.scheduled.at(-1)?.cancelled).toBe(true)
+  })
+
+  it('ignores callbacks of a superseded socket and never duplicates a connecting attempt', () => {
+    const gateway = new FakeSessionGateway()
+    const scheduler = new FakeScheduler()
+    const network = new FakeNetwork()
+    const service = new CallRoomSessionService(gateway, scheduler, network)
+
+    service.start('room-1')
+    const first = gateway.connections[0]!.callbacks
+    first.onClose({ unauthorized: false, code: 1006 })
+    // `online` reconnects at once; a second `online` while connecting is a no-op.
+    network.listener?.(true)
+    network.listener?.(true)
+    expect(gateway.connections).toHaveLength(2)
+
+    // The orphaned first socket must not end or disturb the live session.
+    first.onFrame({ type: 'removed', reason: 'replaced' })
+    first.onClose({ unauthorized: false, code: 4409 })
+    expect(service.state.ended).toBeNull()
+
+    gateway.last.onOpen()
+    expect(service.state.connection).toBe('open')
   })
 
   it('stops for good when removed or unauthorized and forwards signals', () => {
@@ -271,8 +296,7 @@ describe('call room UI', () => {
       $frontend: {
         createCallRoomSession: () => service,
         createRoomCall: () => ({
-          state: { media: 'idle', mediaError: null, microphoneEnabled: false, cameraEnabled: false, screenSharing: false, remotes: [] },
-          preview: {} as MediaStream,
+          state: { media: 'idle', localPreview: null, mediaError: null, microphoneEnabled: false, cameraEnabled: false, screenSharing: false, remotes: [] },
           screenShareSupported: false,
           subscribe: () => () => undefined,
           start: vi.fn(),

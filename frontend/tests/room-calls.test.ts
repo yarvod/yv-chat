@@ -72,7 +72,8 @@ class FakeSession implements RoomCallSession {
 }
 
 class FakeMedia implements RoomLocalMedia {
-  readonly preview = {} as MediaStream
+  previewStream = { id: 'preview-1' } as unknown as MediaStream
+  preview(): MediaStream { return this.previewStream }
   readonly screenShareSupported = true
   microphone = false
   camera = false
@@ -223,6 +224,36 @@ describe('room call orchestration', () => {
     await settle()
     expect(peers[1]?.peer.closed).toBe(true)
     expect(media.stopped).toBe(1)
+  })
+
+  it('buffers an offer from a newer remote generation until its link is rebuilt', async () => {
+    const { session, peers } = harness()
+    session.push(joined(participant('me', 5, 'host'), [participant('guest', 3)]))
+    await settle()
+
+    // The guest reconnected (generation 9) and its offer overtakes the new state.
+    session.signal({ type: 'signal', from: 'guest', fromGeneration: 9, kind: 'offer', payload: 'new' })
+    expect(peers[0]?.peer.handled).toEqual([])
+    session.push(joined(participant('me', 5, 'host'), [participant('guest', 9)]))
+    await settle()
+
+    expect(peers[0]?.peer.closed).toBe(true)
+    expect(peers[1]?.peer.options.initiator).toBe(false)
+    expect(peers[1]?.peer.handled).toEqual([['offer', 'new']])
+  })
+
+  it('exposes a fresh local preview after camera changes', async () => {
+    const media = new FakeMedia()
+    const { session, service } = harness(media)
+    session.push(joined(participant('me', 5, 'host'), []))
+    await settle()
+    const before = service.state.localPreview
+    media.previewStream = { id: 'preview-2' } as unknown as MediaStream
+
+    await service.toggleCamera()
+
+    expect(before).not.toBeNull()
+    expect(service.state.localPreview).not.toBe(before)
   })
 
   it('keeps receiving when the microphone is denied', async () => {

@@ -36,12 +36,15 @@ const busy = ref(false)
 const message = ref<string | null>(null)
 // The link secret lives only in memory until it is posted once.
 let linkSecret: string | null = null
+let unmounted = false
 
 const isHost = computed(() => state.value.you?.role === 'host')
 const statusText = computed(() => callRoomStatusText(state.value))
 const waiting = computed(() => state.value.waiting.filter(item => item.status === 'waiting_approval'))
 
 function startSession(id: string): void {
+  // A late HTTP response must not open a socket (and the microphone) after leaving.
+  if (unmounted) return
   roomId.value = id
   phase.value = 'session'
   roomCall.start(id)
@@ -82,6 +85,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   unsubscribeCall()
   unsubscribe()
   roomCall.stop()
@@ -158,7 +162,7 @@ async function decide(guest: CallWaitingGuest, admit: boolean): Promise<void> {
       <CallRoomStage
         v-if="state.status === 'joined' && state.ended === null"
         :call="callState"
-        :preview="roomCall.preview"
+        :preview="callState.localPreview"
         :local-name="state.you?.displayName ?? 'Вы'"
         :screen-share-supported="roomCall.screenShareSupported"
         @toggle-microphone="roomCall.toggleMicrophone()"

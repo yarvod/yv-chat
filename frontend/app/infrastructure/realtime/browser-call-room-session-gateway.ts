@@ -6,7 +6,12 @@ import type {
 import { parseCallRoomFrame, UnknownCallRoomFrameError } from './call-room-session-parser'
 
 const UNAUTHORIZED_CLOSE = 4401
+const FORBIDDEN_CLOSE = 4403
 const INVALID_PAYLOAD_CLOSE = 4400
+const LIVENESS_CLOSE = 4000
+/** The server pings every 10 s; silence for longer means a half-open socket. */
+const LIVENESS_TIMEOUT_MS = 25_000
+const LIVENESS_CHECK_MS = 5_000
 
 /** One room socket; separate from the messenger realtime socket. */
 export class BrowserCallRoomSessionGateway implements CallRoomSessionGateway {
@@ -20,8 +25,21 @@ export class BrowserCallRoomSessionGateway implements CallRoomSessionGateway {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     const socket = new WebSocket(url)
     let explicitlyClosed = false
-    socket.addEventListener('open', () => callbacks.onOpen())
+    let lastMessageAt = Date.now()
+    let liveness: ReturnType<typeof setInterval> | null = null
+    const stopLiveness = (): void => {
+      if (liveness !== null) clearInterval(liveness)
+      liveness = null
+    }
+    socket.addEventListener('open', () => {
+      lastMessageAt = Date.now()
+      liveness = setInterval(() => {
+        if (Date.now() - lastMessageAt > LIVENESS_TIMEOUT_MS) socket.close(LIVENESS_CLOSE, 'server silent')
+      }, LIVENESS_CHECK_MS)
+      callbacks.onOpen()
+    })
     socket.addEventListener('message', event => {
+      lastMessageAt = Date.now()
       try {
         const frame = parseCallRoomFrame(JSON.parse(String(event.data)) as unknown)
         if (frame.type === 'ping') {
@@ -35,8 +53,12 @@ export class BrowserCallRoomSessionGateway implements CallRoomSessionGateway {
       }
     })
     socket.addEventListener('close', event => {
+      stopLiveness()
       if (!explicitlyClosed) {
-        callbacks.onClose({ unauthorized: event.code === UNAUTHORIZED_CLOSE, code: event.code })
+        callbacks.onClose({
+          unauthorized: event.code === UNAUTHORIZED_CLOSE || event.code === FORBIDDEN_CLOSE,
+          code: event.code,
+        })
       }
     })
     socket.addEventListener('error', () => socket.close())
@@ -61,6 +83,7 @@ export class BrowserCallRoomSessionGateway implements CallRoomSessionGateway {
       },
       close(): void {
         explicitlyClosed = true
+        stopLiveness()
         socket.close(1000, 'page closed')
       },
     }

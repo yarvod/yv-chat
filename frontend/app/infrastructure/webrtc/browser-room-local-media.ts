@@ -22,7 +22,9 @@ const SCREEN: MediaTrackConstraints = {
 
 /** Room-only capture; independent from the direct-call media code. */
 export class BrowserRoomLocalMedia implements RoomLocalMedia {
-  readonly preview = new MediaStream()
+  private current = new MediaStream()
+  /** Bumped by stop(): captures that resolve afterwards are released at once. */
+  private epoch = 0
   private microphone: MediaStreamTrack | null = null
   private camera: MediaStreamTrack | null = null
   private screen: MediaStreamTrack | null = null
@@ -34,9 +36,15 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
     return typeof this.devices?.getDisplayMedia === 'function'
   }
 
+  preview(): MediaStream {
+    return this.current
+  }
+
   async startMicrophone(): Promise<void> {
     if (this.microphone !== null) return
+    const epoch = this.epoch
     const stream = await this.devices.getUserMedia({ audio: MICROPHONE, video: false })
+    if (this.released(epoch, stream)) return
     this.microphone = stream.getAudioTracks()[0] ?? null
     this.changed()
   }
@@ -55,14 +63,18 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
       return
     }
     if (this.camera !== null) return
+    const epoch = this.epoch
     const stream = await this.devices.getUserMedia({ audio: false, video: CAMERA })
+    if (this.released(epoch, stream)) return
     this.camera = stream.getVideoTracks()[0] ?? null
     this.changed()
   }
 
   async startScreenShare(): Promise<void> {
     // getDisplayMedia is the first call so the click's activation is still valid.
+    const epoch = this.epoch
     const stream = await this.devices.getDisplayMedia({ video: SCREEN, audio: false })
+    if (this.released(epoch, stream)) return
     const track = stream.getVideoTracks()[0] ?? null
     if (track === null) return
     track.contentHint = 'detail'
@@ -98,6 +110,7 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
   }
 
   stop(): void {
+    this.epoch += 1
     for (const track of [this.microphone, this.camera, this.screen]) track?.stop()
     this.microphone = null
     this.camera = null
@@ -105,13 +118,19 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
     this.changed()
   }
 
+  /** Stop tracks of a capture that finished after stop(); the user already left. */
+  private released(epoch: number, stream: MediaStream): boolean {
+    if (epoch === this.epoch) return false
+    for (const track of stream.getTracks()) track.stop()
+    return true
+  }
+
   private changed(): void {
-    const { audio, video } = this.tracks()
-    for (const track of this.preview.getTracks()) {
-      if (track !== audio && track !== video) this.preview.removeTrack(track)
-    }
-    // The local preview never plays our own microphone back.
-    if (video !== null && !this.preview.getTracks().includes(video)) this.preview.addTrack(video)
+    const { video } = this.tracks()
+    // Script-side addTrack fires no `addtrack` event, so a fresh stream object is
+    // what lets the preview tile notice camera/screen changes. It never carries
+    // our own microphone, so we never hear ourselves.
+    this.current = new MediaStream(video === null ? [] : [video])
     for (const listener of this.listeners) listener()
   }
 }

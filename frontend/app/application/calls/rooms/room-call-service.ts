@@ -41,6 +41,8 @@ export interface RoomRemoteView {
 
 export interface RoomCallState {
   media: RoomMediaStatus
+  /** Current local camera/screen preview; replaced after every track change. */
+  localPreview: MediaStream | null
   mediaError: RoomMediaError | null
   microphoneEnabled: boolean
   cameraEnabled: boolean
@@ -74,6 +76,7 @@ export class RoomCallService {
   private queue: Promise<void> = Promise.resolve()
   private current: RoomCallState = {
     media: 'idle',
+    localPreview: null,
     mediaError: null,
     microphoneEnabled: false,
     cameraEnabled: false,
@@ -90,10 +93,6 @@ export class RoomCallService {
 
   get state(): RoomCallState {
     return this.current
-  }
-
-  get preview(): MediaStream {
-    return this.media.preview
   }
 
   get screenShareSupported(): boolean {
@@ -125,7 +124,13 @@ export class RoomCallService {
     this.mediaStarted = false
     this.iceServers = null
     this.iceGeneration = null
-    this.emit({ media: 'idle', microphoneEnabled: false, cameraEnabled: false, screenSharing: false })
+    this.emit({
+      media: 'idle',
+      localPreview: null,
+      microphoneEnabled: false,
+      cameraEnabled: false,
+      screenSharing: false,
+    })
   }
 
   toggleMicrophone(): void {
@@ -261,6 +266,11 @@ export class RoomCallService {
       if (this.pending.length < MAX_PENDING_SIGNALS) this.pending.push(signal)
       return
     }
+    if (signal.fromGeneration > link.remoteGeneration) {
+      // The remote reconnected and its new link is not built yet: keep the frame.
+      if (this.pending.length < MAX_PENDING_SIGNALS) this.pending.push(signal)
+      return
+    }
     if (link.remoteGeneration !== signal.fromGeneration) return
     void link.peer.handleSignal(signal.kind, signal.payload).catch(() => undefined)
   }
@@ -315,6 +325,7 @@ export class RoomCallService {
       ? this.media.status()
       : { microphone: false, camera: false, screen: false }
     this.emit({
+      localPreview: this.mediaStarted ? this.media.preview() : null,
       microphoneEnabled: status.microphone,
       cameraEnabled: status.camera,
       screenSharing: status.screen,
