@@ -98,13 +98,3 @@ onBeforeUnmount(() => {
     </section>
   </dialog>
 </template>
-
-<style scoped>
-.external-link-menu { width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 22px; border: 1px solid var(--border); border-radius: 22px; color: var(--text); background: var(--surface-solid); box-shadow: var(--shadow); }
-.external-link-menu::backdrop { background: rgb(0 0 0 / 55%); }
-h2 { margin: 0 0 12px; font-size: 1.15rem; }
-p { color: var(--text-soft); font-size: .9rem; line-height: 1.5; }
-.external-link-menu__url { max-height: 6em; overflow: auto; overflow-wrap: anywhere; user-select: text; color: var(--text); }
-.external-link-menu__actions { display: grid; gap: 8px; margin-top: 18px; }
-.external-link-menu__actions > * { min-height: 44px; text-align: center; }
-</style>

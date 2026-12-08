@@ -158,7 +158,7 @@ function openNewConversation(): void {
           </span>
         </button>
         <div v-if="filteredConversations.length === 0" class="empty-conversations">
-          <span class="empty-icon">◎</span>
+          <span class="empty-icon" aria-hidden="true"><AppIcon name="chat" /></span>
           <h2>{{ query ? 'Ничего не найдено' : 'Пока нет диалогов' }}</h2>
           <p v-if="query">Попробуйте изменить запрос.</p>
           <p v-else>Нажмите «+», чтобы начать личный диалог или создать группу.</p>

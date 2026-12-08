@@ -9,6 +9,7 @@ import ProfileCard from '../components/settings/ProfileCard.vue'
 import SecurityEventsCard from '../components/settings/SecurityEventsCard.vue'
 import NotificationSettingsCard from '../components/settings/NotificationSettingsCard.vue'
 import LogoutDeviceCard from '../components/settings/LogoutDeviceCard.vue'
+import AppIcon from '../components/ui/AppIcon.vue'
 import { ApplicationError } from '../application/errors'
 import type { CurrentAccount } from '../domain/accounts/account'
 import type { ThemePreference } from '../domain/preferences/theme'
@@ -65,17 +66,17 @@ async function logoutCurrentDevice(): Promise<void> {
     <section class="settings-grid">
       <ProfileCard v-if="account" :account="account" @updated="profileUpdated" />
       <article class="settings-card">
-        <div class="settings-card__heading"><span class="settings-icon">◐</span><div><h2>Оформление</h2><p>Тема применяется ко всему приложению.</p></div></div>
+        <div class="settings-card__heading"><span class="settings-icon"><AppIcon name="theme" /></span><div><h2>Оформление</h2><p>Тема применяется ко всему приложению.</p></div></div>
         <div class="segmented-control" role="group" aria-label="Тема">
           <button v-for="item in themes" :key="item.value" type="button" :class="{ active: preferences.theme.value === item.value }" @click="preferences.applyTheme(item.value)">{{ item.label }}</button>
         </div>
       </article>
       <article class="settings-card">
-        <div class="settings-card__heading"><span class="settings-icon">⌁</span><div><h2>Тактильный отклик</h2><p>{{ $frontend.platform.native ? 'Использует системный haptics engine устройства.' : 'Работает только там, где браузер поддерживает vibration/haptics.' }}</p></div></div>
+        <div class="settings-card__heading"><span class="settings-icon"><AppIcon name="vibration" /></span><div><h2>Тактильный отклик</h2><p>{{ $frontend.platform.native ? 'Использует системный haptics engine устройства.' : 'Работает только там, где браузер поддерживает vibration/haptics.' }}</p></div></div>
         <label class="switch-row"><span>{{ preferences.hapticsEnabled.value ? 'Включён' : 'Выключен' }}</span><input type="checkbox" :checked="preferences.hapticsEnabled.value" @change="preferences.setHaptics(($event.target as HTMLInputElement).checked)"><i /></label>
       </article>
       <article class="settings-card settings-card--wide">
-        <div class="settings-card__heading"><span class="settings-icon">⌘</span><div><h2>Метаданные браузера</h2><p>{{ device.label }}</p></div></div>
+        <div class="settings-card__heading"><span class="settings-icon"><AppIcon name="monitor" /></span><div><h2>Метаданные браузера</h2><p>{{ device.label }}</p></div></div>
         <dl class="device-details"><div><dt>Браузер</dt><dd>{{ device.browser }}</dd></div><div><dt>Система</dt><dd>{{ device.operatingSystem }}</dd></div><div><dt>Класс</dt><dd>{{ device.deviceClass }}</dd></div></dl>
         <small class="muted">Информация приблизительная и не используется для авторизации.</small>
       </article>

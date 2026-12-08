@@ -271,11 +271,13 @@ describe('call room UI', () => {
     expect(wrapper.find('input[aria-label="Ссылка на комнату"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Bob')
 
-    await wrapper.findAll('button').find(button => button.text() === 'Перевыпустить ссылку')?.trigger('click')
+    // Without a known link the rotate action offers to issue a fresh one.
+    await wrapper.findAll('button').find(button => button.text() === 'Получить новую ссылку')?.trigger('click')
     await flushPromises()
     expect(rotate).toHaveBeenCalledWith('room-1', false)
     expect((wrapper.get('input[aria-label="Ссылка на комнату"]').element as HTMLInputElement).value)
       .toBe('https://chat.example/call#token=new-secret')
+    expect(wrapper.findAll('button').some(button => button.text() === 'Перевыпустить ссылку')).toBe(true)
 
     await wrapper.findAll('button').find(button => button.text() === 'Впустить')?.trigger('click')
     await flushPromises()
@@ -296,9 +298,10 @@ describe('call room UI', () => {
       $frontend: {
         createCallRoomSession: () => service,
         createRoomCall: () => ({
-          state: { media: 'idle', localPreview: null, mediaError: null, microphoneEnabled: false, cameraEnabled: false, screenSharing: false, remotes: [] },
+          state: { media: 'idle', localPreview: null, mediaError: null, microphoneEnabled: false, microphoneAvailable: false, cameraEnabled: false, screenSharing: false, remotes: [] },
           screenShareSupported: false,
           subscribe: () => () => undefined,
+          primeMedia: vi.fn(async () => undefined),
           start: vi.fn(),
           stop: vi.fn(),
         }),

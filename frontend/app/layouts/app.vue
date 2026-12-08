@@ -119,12 +119,13 @@ async function enrollReplacementDevice(password: string): Promise<void> {
       />
       <button
         v-else-if="deviceCryptoIssueNeedsReconnect(deviceCrypto.state.issue)"
+        class="button button--primary button--compact"
         type="button"
         @click="openReenrollment"
       >
         Подключить эту PWA
       </button>
-      <button v-else type="button" @click="deviceCrypto.retry">Повторить</button>
+      <button v-else class="button button--secondary button--compact" type="button" @click="deviceCrypto.retry">Повторить</button>
     </section>
     <aside class="app-rail">
       <NuxtLink class="rail-brand" to="/chat" aria-label="Открыть чаты">

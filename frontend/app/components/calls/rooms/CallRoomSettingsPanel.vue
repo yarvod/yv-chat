@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import {
-  MAX_CALL_ROOM_PARTICIPANTS,
-  MIN_CALL_ROOM_PARTICIPANTS,
-  type CallRoom,
-  type CallRoomGuest,
-} from '../../../domain/calls/call-room'
+import CallRoomGuestsCard from './manage/CallRoomGuestsCard.vue'
+import CallRoomLinkCard from './manage/CallRoomLinkCard.vue'
+import CallRoomSettingsForm from './manage/CallRoomSettingsForm.vue'
+import AppIcon from '../../ui/AppIcon.vue'
+import type { CallRoom, CallRoomGuest } from '../../../domain/calls/call-room'
 import {
   callRoomTitle,
   formatRoomDate,
@@ -15,52 +14,40 @@ import {
 import { useCallRoomLinks } from '../../../presentation/composables/useCallRoomLinks'
 
 const props = defineProps<{ room: CallRoom }>()
-const emit = defineEmits<{ updated: [room: CallRoom], deleted: [roomId: string] }>()
+const emit = defineEmits<{ updated: [room: CallRoom], deleted: [roomId: string], back: [] }>()
+
+type NoticeArea = 'guests' | 'danger'
+interface RoomNotice { area: NoticeArea, text: string, error: boolean }
 
 const GUEST_REFRESH_MS = 10_000
 const { $frontend } = useNuxtApp()
 const links = useCallRoomLinks()
 const busy = ref(false)
-const message = ref<string | null>(null)
-const title = ref('')
-const maxParticipants = ref(MIN_CALL_ROOM_PARTICIPANTS)
-const permanent = ref(true)
-const expiresLocal = ref('')
-const revokeOnRotate = ref(false)
+const notice = ref<RoomNotice | null>(null)
 const guests = ref<CallRoomGuest[]>([])
+const guestsLoadFailed = ref(false)
 const pending = ref<'end' | 'delete' | null>(null)
-const copied = ref(false)
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
-const participantOptions = Array.from(
-  { length: MAX_CALL_ROOM_PARTICIPANTS - MIN_CALL_ROOM_PARTICIPANTS + 1 },
-  (_, index) => MIN_CALL_ROOM_PARTICIPANTS + index,
-)
-const link = computed(() => links.get(props.room.roomId) ?? null)
-const waitingGuests = computed(() => guests.value.filter(item => item.status === 'waiting'))
-const admittedGuests = computed(() => guests.value.filter(item => item.status === 'admitted'))
+const guestsNotice = computed(() => (notice.value?.area === 'guests' ? notice.value : null))
+const dangerNotice = computed(() => (notice.value?.area === 'danger' ? notice.value : null))
+const waitingCount = computed(() => guests.value.filter(item => item.status === 'waiting').length)
+const validity = computed(() => {
+  const expiresAt = props.room.expiresAt
+  if (expiresAt === null) return 'Бессрочная'
+  return props.room.status === 'expired'
+    ? `Закончилась ${formatRoomDate(expiresAt)}`
+    : `До ${formatRoomDate(expiresAt)}`
+})
 
-function toLocalInput(value: string): string {
-  const date = new Date(value)
-  const offset = date.getTimezoneOffset() * 60_000
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16)
-}
-
-function resetForm(room: CallRoom): void {
-  title.value = room.title ?? ''
-  maxParticipants.value = room.maxParticipants
-  permanent.value = room.expiresAt === null
-  expiresLocal.value = room.expiresAt === null ? '' : toLocalInput(room.expiresAt)
-}
-
-async function run(action: () => Promise<void>, failure: string): Promise<void> {
+async function run(area: NoticeArea, action: () => Promise<void>, failure: string): Promise<void> {
   if (busy.value) return
   busy.value = true
-  message.value = null
+  notice.value = null
   try {
     await action()
   } catch {
-    message.value = failure
+    notice.value = { area, text: failure, error: true }
   } finally {
     busy.value = false
   }
@@ -69,60 +56,21 @@ async function run(action: () => Promise<void>, failure: string): Promise<void> 
 async function loadGuests(): Promise<void> {
   try {
     guests.value = await $frontend.listCallRoomGuests.execute(props.room.roomId)
+    guestsLoadFailed.value = false
   } catch {
-    message.value = 'Не удалось загрузить гостей.'
-  }
-}
-
-async function save(): Promise<void> {
-  const expiresAt = permanent.value || !expiresLocal.value
-    ? null
-    : new Date(expiresLocal.value).toISOString()
-  await run(async () => {
-    const updated = await $frontend.updateCallRoomSettings.execute(props.room.roomId, {
-      title: title.value.trim() || null,
-      maxParticipants: maxParticipants.value,
-      expiresAt,
-    })
-    emit('updated', updated)
-    message.value = 'Настройки сохранены.'
-  }, 'Не удалось сохранить настройки. Проверьте срок: он должен быть в будущем.')
-}
-
-async function rotate(): Promise<void> {
-  await run(async () => {
-    const result = await $frontend.rotateCallRoomLink.execute(
-      props.room.roomId,
-      revokeOnRotate.value,
-    )
-    links.set(result.room.roomId, $frontend.buildCallRoomLink.execute(result.linkSecret))
-    revokeOnRotate.value = false
-    emit('updated', result.room)
-    await loadGuests()
-    message.value = 'Новая ссылка готова. Старая больше не работает.'
-  }, 'Не удалось перевыпустить ссылку.')
-}
-
-async function copyLink(): Promise<void> {
-  const value = link.value
-  if (value === null) return
-  try {
-    await $frontend.clipboard.writeText(value)
-    copied.value = true
-  } catch {
-    message.value = 'Не удалось скопировать ссылку.'
+    guestsLoadFailed.value = true
   }
 }
 
 async function admit(guest: CallRoomGuest): Promise<void> {
-  await run(async () => {
+  await run('guests', async () => {
     await $frontend.admitCallRoomGuest.execute(props.room.roomId, guest.guestId)
     await loadGuests()
   }, 'Не удалось впустить гостя.')
 }
 
 async function revoke(guest: CallRoomGuest): Promise<void> {
-  await run(async () => {
+  await run('guests', async () => {
     await $frontend.revokeCallRoomGuest.execute(props.room.roomId, guest.guestId)
     await loadGuests()
   }, 'Не удалось закрыть доступ.')
@@ -132,13 +80,13 @@ async function confirmPending(): Promise<void> {
   const action = pending.value
   pending.value = null
   if (action === 'end') {
-    await run(async () => {
+    await run('danger', async () => {
       await $frontend.endCallRoomCall.execute(props.room.roomId)
       await loadGuests()
-      message.value = 'Звонок завершён, доступ гостей закрыт.'
+      notice.value = { area: 'danger', text: 'Звонок завершён, доступ гостей закрыт.', error: false }
     }, 'Не удалось завершить звонок.')
   } else if (action === 'delete') {
-    await run(async () => {
+    await run('danger', async () => {
       await $frontend.deleteCallRoom.execute(props.room.roomId)
       links.forget(props.room.roomId)
       emit('deleted', props.room.roomId)
@@ -146,12 +94,10 @@ async function confirmPending(): Promise<void> {
   }
 }
 
-watch(() => props.room, room => {
-  resetForm(room)
-  copied.value = false
-}, { immediate: true })
 watch(() => props.room.roomId, () => {
   guests.value = []
+  notice.value = null
+  pending.value = null
   void loadGuests()
 })
 
@@ -165,74 +111,84 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <article class="settings-card settings-card--wide call-room-panel">
-    <div class="settings-card__heading">
-      <span class="settings-icon">☎</span>
-      <div>
-        <h2>{{ callRoomTitle(room) }}</h2>
-        <p>
-          <span v-if="room.status === 'expired'" class="status-pill">срок истёк</span>
-          <template v-else-if="room.expiresAt">Действует до {{ formatRoomDate(room.expiresAt) }}</template>
-          <template v-else>Постоянная комната</template>
+  <section class="room-panel" aria-labelledby="call-room-title">
+    <header class="conversation-header room-panel__header">
+      <button class="mobile-back" type="button" aria-label="К списку комнат" @click="emit('back')">
+        <AppIcon name="back" />
+      </button>
+      <span class="conversation-header-avatar" aria-hidden="true"><AppIcon name="phone" /></span>
+      <span class="conversation-header-copy">
+        <h2 id="call-room-title">{{ callRoomTitle(room) }}</h2>
+        <span class="conversation-header-status">
+          {{ room.status === 'active' ? validity : 'Срок истёк' }} · до {{ room.maxParticipants }} участников
+        </span>
+      </span>
+      <span v-if="waitingCount > 0" class="unread-badge" :aria-label="`Ждут одобрения: ${waitingCount}`">{{ waitingCount }}</span>
+      <NuxtLink
+        v-if="room.status === 'active'"
+        class="button button--primary button--compact room-panel__enter"
+        :to="`/call?room=${room.roomId}`"
+      >
+        <AppIcon name="phone" /><span>Войти<span class="room-panel__enter-extra"> в звонок</span></span>
+      </NuxtLink>
+    </header>
+
+    <div class="room-panel__body">
+      <div class="room-panel__content">
+        <p v-if="room.status === 'expired'" class="room-panel__notice">
+          Срок комнаты истёк — гости по ссылке не войдут. Продлите срок или сделайте комнату бессрочной в настройках ниже.
         </p>
+
+        <CallRoomGuestsCard
+          :guests="guests"
+          :busy="busy"
+          :load-failed="guestsLoadFailed"
+          :notice="guestsNotice"
+          @admit="admit"
+          @revoke="revoke"
+        />
+
+        <CallRoomLinkCard :room="room" @updated="emit('updated', $event)" @rotated="loadGuests" />
+
+        <CallRoomSettingsForm :room="room" @updated="emit('updated', $event)" />
+
+        <section class="settings-card danger-zone call-room-form" aria-labelledby="call-room-danger-title">
+          <div class="settings-card__heading call-room-card-heading">
+            <span class="settings-icon settings-icon--danger"><AppIcon name="phone-off" /></span>
+            <div>
+              <h2 id="call-room-danger-title">Завершение и удаление</h2>
+              <p>Завершение выводит всех гостей и закрывает им доступ. Удаление отменить нельзя.</p>
+            </div>
+          </div>
+          <section v-if="pending" class="settings-confirm" role="alertdialog" aria-label="Подтвердите действие">
+            <p>{{ pending === 'end' ? 'Завершить звонок? Все гости выйдут, их доступ будет закрыт. Комната и ссылка останутся.' : 'Удалить комнату? Ссылка перестанет работать, это нельзя отменить.' }}</p>
+            <div class="settings-confirm__actions">
+              <button class="button button--compact" type="button" @click="pending = null">Отмена</button>
+              <button class="button button--danger button--compact" type="button" @click="confirmPending">
+                {{ pending === 'delete' ? 'Удалить' : 'Завершить' }}
+              </button>
+            </div>
+          </section>
+          <div v-else class="call-room-form__actions">
+            <button class="button button--compact" type="button" :disabled="busy" @click="pending = 'end'">
+              <AppIcon name="phone-off" /> Завершить звонок
+            </button>
+            <button class="button button--danger button--compact" type="button" :disabled="busy" @click="pending = 'delete'">
+              Удалить комнату
+            </button>
+          </div>
+          <p
+            v-if="dangerNotice"
+            class="settings-message call-room-notice"
+            :class="{ 'call-room-notice--error': dangerNotice.error }"
+            :role="dangerNotice.error ? 'alert' : 'status'"
+          >
+            {{ dangerNotice.text }}
+          </p>
+        </section>
+
+        <small class="call-room-security">{{ ROOM_SECURITY_NOTE }}</small>
       </div>
-      <NuxtLink v-if="room.status === 'active'" class="button button--primary button--compact" :to="`/call?room=${room.roomId}`">Войти</NuxtLink>
     </div>
-    <p v-if="message" class="settings-message" role="status">{{ message }}</p>
-
-    <section class="call-room-section" aria-label="Ссылка">
-      <h3>Ссылка</h3>
-      <div v-if="link" class="call-room-link">
-        <input :value="link" readonly aria-label="Ссылка на комнату">
-        <button class="button button--compact" type="button" @click="copyLink">{{ copied ? 'Скопировано' : 'Скопировать' }}</button>
-      </div>
-      <p v-else class="muted">Ссылка показывается один раз — после создания или перевыпуска. Чтобы поделиться ей снова, перевыпустите ссылку.</p>
-      <label class="checkbox-row"><input v-model="revokeOnRotate" type="checkbox"> Закрыть доступ всем, кто входил по старой ссылке</label>
-      <button class="text-button" type="button" :disabled="busy" @click="rotate">Перевыпустить ссылку</button>
-    </section>
-
-    <form class="call-room-section call-room-settings" aria-label="Настройки комнаты" @submit.prevent="save">
-      <h3>Настройки</h3>
-      <label>Название <input v-model="title" name="room-title" maxlength="80" placeholder="Звонок"></label>
-      <label>Участников
-        <select v-model.number="maxParticipants" name="room-max-participants">
-          <option v-for="value in participantOptions" :key="value" :value="value">до {{ value }}</option>
-        </select>
-      </label>
-      <label class="checkbox-row"><input v-model="permanent" type="checkbox" name="room-permanent"> Бессрочно</label>
-      <label v-if="!permanent">Действует до <input v-model="expiresLocal" type="datetime-local" name="room-expires-at" required></label>
-      <small class="muted">Название видит сервер: не пишите в нём ничего секретного.</small>
-      <button class="button button--primary button--compact" type="submit" :disabled="busy">Сохранить</button>
-    </form>
-
-    <section class="call-room-section" aria-label="Гости">
-      <h3>Ждут одобрения</h3>
-      <div v-for="guest in waitingGuests" :key="guest.guestId" class="device-session-row">
-        <div class="device-session-main"><strong>{{ guest.displayName }}</strong><small>Попросился {{ formatRoomDate(guest.createdAt) }}</small></div>
-        <div class="device-session-actions">
-          <button class="button button--primary button--compact" type="button" :disabled="busy" @click="admit(guest)">Впустить</button>
-          <button class="text-button danger-text" type="button" :disabled="busy" @click="revoke(guest)">Отклонить</button>
-        </div>
-      </div>
-      <p v-if="waitingGuests.length === 0" class="muted">Никто не ждёт.</p>
-      <h3>Имеют доступ</h3>
-      <div v-for="guest in admittedGuests" :key="guest.guestId" class="device-session-row">
-        <div class="device-session-main"><strong>{{ guest.displayName }}</strong><small>Доступ до {{ formatRoomDate(guest.expiresAt) }}</small></div>
-        <div class="device-session-actions">
-          <button class="text-button danger-text" type="button" :disabled="busy" @click="revoke(guest)">Закрыть доступ</button>
-        </div>
-      </div>
-      <p v-if="admittedGuests.length === 0" class="muted">Пока ни у кого.</p>
-    </section>
-
-    <div class="inline-actions">
-      <button class="text-button" type="button" :disabled="busy" @click="pending = 'end'">Завершить звонок</button>
-      <button class="text-button danger-text" type="button" :disabled="busy" @click="pending = 'delete'">Удалить комнату</button>
-    </div>
-    <section v-if="pending" class="settings-confirm" role="alertdialog" aria-label="Подтвердите действие">
-      <p>{{ pending === 'end' ? 'Завершить звонок? Все гости выйдут, их доступ будет закрыт. Комната и ссылка останутся.' : 'Удалить комнату? Ссылка перестанет работать, это нельзя отменить.' }}</p>
-      <div class="inline-actions"><button class="text-button" type="button" @click="pending = null">Отмена</button><button class="button button--primary button--compact" type="button" @click="confirmPending">Подтвердить</button></div>
-    </section>
-    <small class="muted">{{ ROOM_SECURITY_NOTE }}</small>
-  </article>
+  </section>
 </template>

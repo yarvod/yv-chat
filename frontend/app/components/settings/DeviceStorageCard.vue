@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import type { MediaCacheStatistics } from '../../application/ports/media-cache'
+import AppIcon from '../ui/AppIcon.vue'
 
 const props = defineProps<{
   ownerUserId: string
@@ -90,7 +91,7 @@ onMounted(() => void refresh())
 <template>
   <article class="settings-card settings-card--wide device-storage-card">
     <div class="settings-card__heading">
-      <span class="settings-icon">▤</span>
+      <span class="settings-icon"><AppIcon name="storage" /></span>
       <div>
         <h2>Данные на устройстве</h2>
         <p>Управление локальными копиями уже открытых фото, видео и файлов.</p>
@@ -130,15 +131,15 @@ onMounted(() => void refresh())
         <p>При следующем открытии доступные файлы скачаются с сервера заново.</p>
       </div>
       <div class="settings-confirm__actions">
-        <button class="secondary-button" type="button" :disabled="clearing" @click="confirming = false">Отмена</button>
-        <button class="danger-button" type="button" :disabled="clearing" @click="clearCache">
+        <button class="button button--secondary button--compact" type="button" :disabled="clearing" @click="confirming = false">Отмена</button>
+        <button class="button button--danger button--compact" type="button" :disabled="clearing" @click="clearCache">
           {{ clearing ? 'Очищаем…' : 'Да, очистить' }}
         </button>
       </div>
     </div>
     <div v-else class="settings-inline-actions">
       <button
-        class="danger-button"
+        class="button button--danger button--compact danger-button"
         type="button"
         :disabled="loading || clearing || statistics?.entryCount === 0"
         @click="confirming = true"

@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 
 import type { SecurityEvent, SecurityEventType } from '../../domain/accounts/security'
+import AppIcon from '../ui/AppIcon.vue'
 
 const { $frontend } = useNuxtApp()
 const events = ref<SecurityEvent[]>([])
@@ -44,7 +45,7 @@ onMounted(load)
 
 <template>
   <article class="settings-card settings-card--wide">
-    <div class="settings-card__heading"><span class="settings-icon">≋</span><div><h2>События безопасности</h2><p>Последние события из ограниченного списка типов — без секретов и произвольных данных.</p></div><button class="text-button" type="button" :disabled="loading" @click="load">Обновить</button></div>
+    <div class="settings-card__heading"><span class="settings-icon"><AppIcon name="shield" /></span><div><h2>События безопасности</h2><p>Последние события из ограниченного списка типов — без секретов и произвольных данных.</p></div><button class="text-button" type="button" :disabled="loading" @click="load">Обновить</button></div>
     <p v-if="message" class="settings-message" role="alert">{{ message }}</p>
     <p v-if="loading" class="muted">Загружаем события…</p>
     <ol v-else class="security-event-list">

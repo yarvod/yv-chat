@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 
 import { ApplicationError } from '../../application/errors'
+import AppIcon from '../ui/AppIcon.vue'
 
 const emit = defineEmits<{ securityReset: [] }>()
 const { $frontend } = useNuxtApp()
@@ -72,7 +73,7 @@ onBeforeUnmount(clearPasswords)
 
 <template>
   <article class="settings-card settings-card--wide">
-    <div class="settings-card__heading"><span class="settings-icon">◉</span><div><h2>Пароль и полный сброс</h2><p>Чувствительные действия требуют текущий пароль.</p></div></div>
+    <div class="settings-card__heading"><span class="settings-icon"><AppIcon name="lock" /></span><div><h2>Пароль и полный сброс</h2><p>Чувствительные действия требуют текущий пароль.</p></div></div>
     <p v-if="message" class="settings-message" role="status">{{ message }}</p>
     <div class="security-forms">
       <form @submit.prevent="changePassword">
@@ -87,7 +88,7 @@ onBeforeUnmount(clearPasswords)
         <p>Все устройства, включая текущее, потеряют доступ. Это не сбрасывает будущие E2EE-ключи.</p>
         <label><span>Текущий пароль</span><input v-model="resetPassword" name="reset-current-password" type="password" required maxlength="128" autocomplete="current-password"></label>
         <p v-if="resetConfirmation" class="notice notice--error">Нажмите ещё раз, чтобы подтвердить полный сброс безопасности.</p>
-        <button class="button button--secondary" type="submit" :disabled="busy">{{ resetConfirmation ? 'Подтвердить сброс' : 'Завершить все сеансы' }}</button>
+        <button class="button button--danger" type="submit" :disabled="busy">{{ resetConfirmation ? 'Подтвердить сброс' : 'Завершить все сеансы' }}</button>
         <button v-if="resetConfirmation" class="text-button" type="button" @click="resetConfirmation = false; resetPassword = ''">Отмена</button>
       </form>
     </div>

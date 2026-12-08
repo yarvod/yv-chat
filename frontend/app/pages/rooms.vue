@@ -1,39 +1,48 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import CallRoomSettingsPanel from '../components/calls/rooms/CallRoomSettingsPanel.vue'
-import {
-  MAX_CALL_ROOM_PARTICIPANTS,
-  MIN_CALL_ROOM_PARTICIPANTS,
-  type CallRoom,
-} from '../domain/calls/call-room'
-import { callRoomTitle } from '../presentation/calls/call-room-view'
+import CallRoomSidebar from '../components/calls/rooms/manage/CallRoomSidebar.vue'
+import AppIcon from '../components/ui/AppIcon.vue'
+import type { CallRoom } from '../domain/calls/call-room'
 import { activeCallRoom } from '../presentation/composables/useActiveCallRoom'
-import { useCallRoomLinks } from '../presentation/composables/useCallRoomLinks'
 
 definePageMeta({ layout: 'app', middleware: 'auth' })
 const { $frontend } = useNuxtApp()
-const links = useCallRoomLinks()
+const route = useRoute()
 const rooms = ref<CallRoom[]>([])
 const selectedId = ref<string | null>(null)
+// Same shape as the messenger: on narrow screens the list and the room panel share
+// one pane; the panel opens only after an explicit choice (tap, new room or `?room=`).
+const detailOpen = ref(false)
 const loading = ref(true)
-const creating = ref(false)
 const message = ref<string | null>(null)
-const newTitle = ref('')
-const newMaxParticipants = ref(MIN_CALL_ROOM_PARTICIPANTS)
-const participantOptions = Array.from(
-  { length: MAX_CALL_ROOM_PARTICIPANTS - MIN_CALL_ROOM_PARTICIPANTS + 1 },
-  (_, index) => MIN_CALL_ROOM_PARTICIPANTS + index,
-)
 const selected = computed(() => rooms.value.find(room => room.roomId === selectedId.value) ?? null)
 const activeRoomId = ref<string | null>(null)
-const activeRoom = computed(() => rooms.value.find(room => room.roomId === activeRoomId.value) ?? null)
+const mobilePane = computed<'list' | 'conversation'>(() => (
+  detailOpen.value && selected.value !== null ? 'conversation' : 'list'
+))
+
+function requestedRoomId(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function openRequestedRoom(roomId: string | null): void {
+  if (roomId === null) return
+  if (rooms.value.some(room => room.roomId === roomId)) {
+    selectedId.value = roomId
+    detailOpen.value = true
+  } else {
+    message.value = 'Комната из ссылки не найдена. Возможно, её удалили.'
+  }
+}
 
 async function load(): Promise<void> {
   loading.value = true
   message.value = null
   try {
     rooms.value = await $frontend.listCallRooms.execute()
+    openRequestedRoom(requestedRoomId(route.query.room))
     selectedId.value ??= rooms.value[0]?.roomId ?? null
   } catch {
     message.value = 'Не удалось загрузить комнаты.'
@@ -42,25 +51,14 @@ async function load(): Promise<void> {
   }
 }
 
-async function create(): Promise<void> {
-  if (creating.value) return
-  creating.value = true
-  message.value = null
-  try {
-    const result = await $frontend.createCallRoom.execute({
-      title: newTitle.value.trim() || null,
-      maxParticipants: newMaxParticipants.value,
-      expiresAt: null,
-    })
-    links.set(result.room.roomId, $frontend.buildCallRoomLink.execute(result.linkSecret))
-    rooms.value = [result.room, ...rooms.value]
-    selectedId.value = result.room.roomId
-    newTitle.value = ''
-  } catch {
-    message.value = 'Не удалось создать комнату. Возможно, достигнут лимит комнат.'
-  } finally {
-    creating.value = false
-  }
+function select(roomId: string): void {
+  selectedId.value = roomId
+  detailOpen.value = true
+}
+
+function created(room: CallRoom): void {
+  rooms.value = [room, ...rooms.value]
+  select(room.roomId)
 }
 
 function updated(room: CallRoom): void {
@@ -70,7 +68,12 @@ function updated(room: CallRoom): void {
 function deleted(roomId: string): void {
   rooms.value = rooms.value.filter(item => item.roomId !== roomId)
   selectedId.value = rooms.value[0]?.roomId ?? null
+  detailOpen.value = false
 }
+
+watch(() => route.query.room, value => {
+  if (!loading.value) openRequestedRoom(requestedRoomId(value))
+})
 
 onMounted(() => {
   activeRoomId.value = activeCallRoom()
@@ -79,36 +82,37 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page-view settings-view">
-    <header class="page-header">
-      <div><p class="eyebrow">Звонки по ссылке</p><h1>Комнаты</h1></div>
-    </header>
-    <NuxtLink v-if="activeRoom" class="call-room-return" :to="`/call?room=${activeRoom.roomId}`">
-      Вы были в звонке «{{ callRoomTitle(activeRoom) }}». Вернуться в звонок
-    </NuxtLink>
-    <section class="settings-grid">
-      <article class="settings-card">
-        <div class="settings-card__heading"><span class="settings-icon">＋</span><div><h2>Новая комната</h2><p>Ссылку можно отправить кому угодно — вы сами решаете, кого впустить.</p></div></div>
-        <form class="call-room-create" @submit.prevent="create">
-          <input v-model="newTitle" name="new-room-title" maxlength="80" placeholder="Название (необязательно)" aria-label="Название комнаты">
-          <select v-model.number="newMaxParticipants" name="new-room-max-participants" aria-label="Участников">
-            <option v-for="value in participantOptions" :key="value" :value="value">до {{ value }} участников</option>
-          </select>
-          <button class="button button--primary button--compact" type="submit" :disabled="creating">Создать</button>
-        </form>
-        <p v-if="message" class="settings-message" role="status">{{ message }}</p>
-        <p v-if="loading" class="muted">Загружаем комнаты…</p>
-        <ul v-else class="call-room-list">
-          <li v-for="room in rooms" :key="room.roomId">
-            <button type="button" class="call-room-list__item" :class="{ active: room.roomId === selectedId }" @click="selectedId = room.roomId">
-              <strong>{{ callRoomTitle(room) }}</strong>
-              <small>{{ room.status === 'expired' ? 'срок истёк' : `до ${room.maxParticipants} участников` }}</small>
-            </button>
-          </li>
-          <li v-if="rooms.length === 0" class="muted">Комнат пока нет.</li>
-        </ul>
-      </article>
-      <CallRoomSettingsPanel v-if="selected" :key="selected.roomId" :room="selected" @updated="updated" @deleted="deleted" />
-    </section>
-  </div>
+  <section class="messenger-shell rooms-shell" :class="`messenger-shell--${mobilePane}`">
+    <CallRoomSidebar
+      :rooms="rooms"
+      :selected-id="selectedId"
+      :active-room-id="activeRoomId"
+      :loading="loading"
+      :error="message"
+      @select="select"
+      @created="created"
+    />
+    <div class="workspace-main">
+      <CallRoomSettingsPanel
+        v-if="selected"
+        :key="selected.roomId"
+        :room="selected"
+        @updated="updated"
+        @deleted="deleted"
+        @back="detailOpen = false"
+      />
+      <div v-else-if="loading" class="conversation-placeholder" aria-live="polite">
+        <span class="loading-orbit" aria-hidden="true" />
+        <p>Загружаем комнаты…</p>
+      </div>
+      <div v-else class="conversation-placeholder room-placeholder">
+        <span class="room-placeholder__icon" aria-hidden="true"><AppIcon name="phone" /></span>
+        <h2>Звонки по ссылке</h2>
+        <p>
+          Создайте комнату кнопкой «+» и отправьте ссылку. Гость представится и подождёт —
+          войдёт только тот, кого вы впустите.
+        </p>
+      </div>
+    </div>
+  </section>
 </template>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
+import AppIcon from '../ui/AppIcon.vue'
+
 const props = defineProps<{
   busy: boolean
   error: string | null
@@ -17,7 +19,7 @@ function cancel(): void {
 <template>
   <article class="settings-card settings-card--wide danger-zone">
     <div class="settings-card__heading">
-      <span class="settings-icon settings-icon--danger">↪</span>
+      <span class="settings-icon settings-icon--danger"><AppIcon name="logout" /></span>
       <div>
         <h2>Выйти с этого устройства</h2>
         <p>Текущий сеанс и device identity будут отозваны на сервере.</p>
@@ -29,7 +31,7 @@ function cancel(): void {
       устройство, но не стирает данные браузера. История на других устройствах сохраняется.
     </p>
     <p v-if="error && !confirming" class="settings-message danger-text" role="alert">{{ error }}</p>
-    <button class="danger-button" type="button" :disabled="busy" @click="confirming = true">
+    <button class="button button--danger button--compact" type="button" :disabled="busy" @click="confirming = true">
       Выйти с этого устройства
     </button>
   </article>

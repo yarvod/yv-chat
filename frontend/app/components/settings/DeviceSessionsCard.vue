@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import type { DeviceSession } from '../../domain/accounts/security'
+import AppIcon from '../ui/AppIcon.vue'
 
 const { $frontend } = useNuxtApp()
 const devices = ref<DeviceSession[]>([])
@@ -82,7 +83,7 @@ onMounted(load)
 <template>
   <article class="settings-card settings-card--wide">
     <div class="settings-card__heading">
-      <span class="settings-icon">◇</span>
+      <span class="settings-icon"><AppIcon name="devices" /></span>
       <div><h2>Активные устройства</h2><p>Сеансы привязаны к устройствам и отзываются мгновенно.</p></div>
       <button v-if="otherCount > 0" class="text-button" type="button" :disabled="busy" @click="pending = { kind: 'others' }">Завершить остальные</button>
     </div>

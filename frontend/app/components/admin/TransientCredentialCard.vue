@@ -9,6 +9,13 @@ defineProps<{
   copied: boolean
 }>()
 defineEmits<{ copy: [], hide: [] }>()
+
+function formatDate(value: string): string {
+  return new Intl.DateTimeFormat('ru-RU', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(value))
+}
 </script>
 
 <template>
@@ -19,7 +26,7 @@ defineEmits<{ copy: [], hide: [] }>()
     <div class="invitation-qr" aria-label="QR-код одноразового приглашения">
       <QrcodeVue :value="link" :size="184" level="M" render-as="svg" />
     </div>
-    <small>Действует до {{ new Date(expiresAt).toLocaleString() }}</small>
+    <small>Действует до {{ formatDate(expiresAt) }}</small>
     <div class="inline-actions">
       <button class="button button--primary button--compact" type="button" @click="$emit('copy')">{{ copied ? 'Скопировано' : 'Скопировать ссылку' }}</button>
       <button class="text-button" type="button" @click="$emit('hide')">Скрыть</button>

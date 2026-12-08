@@ -19,10 +19,18 @@ const MAX_ICE_RESTARTS = 3
  * One room link. Audio and video transceivers are negotiated up front so camera,
  * screen share and mute only replace tracks. Only the initiator offers, including
  * ICE restarts, so the two sides never collide. DTLS-SRTP only: no identity binding.
+ *
+ * Because the video transceiver always exists, the remote always has a video track,
+ * frameless while their camera is off. Remote audio is therefore reported in its
+ * own stream: a media element holding that video track would not start playback
+ * (and so stay silent) until the first video frame arrives.
  */
 export class BrowserRoomPeer implements RoomPeer {
   private readonly connection: RTCPeerConnection
-  private readonly remote = new MediaStream()
+  private readonly remoteAudioTracks: MediaStreamTrack[] = []
+  private readonly remoteVideoTracks: MediaStreamTrack[] = []
+  private remoteAudio: MediaStream | null = null
+  private remoteVideo: MediaStream | null = null
   private audio: RTCRtpTransceiver | null = null
   private video: RTCRtpTransceiver | null = null
   private pendingCandidates: RTCIceCandidateInit[] = []
@@ -48,10 +56,7 @@ export class BrowserRoomPeer implements RoomPeer {
         sdpMLineIndex: event.candidate.sdpMLineIndex,
       }))
     })
-    this.connection.addEventListener('track', event => {
-      if (!this.remote.getTracks().includes(event.track)) this.remote.addTrack(event.track)
-      options.events.remoteStream(this.remote)
-    })
+    this.connection.addEventListener('track', event => this.remoteTrack(event.track))
     this.connection.addEventListener('connectionstatechange', () => this.connectionChanged())
   }
 
@@ -103,6 +108,19 @@ export class BrowserRoomPeer implements RoomPeer {
     this.clearDisconnectedTimer()
     this.connection.close()
     this.options.events.state('closed')
+  }
+
+  private remoteTrack(track: MediaStreamTrack): void {
+    if (this.closed) return
+    const audio = track.kind === 'audio'
+    const tracks = audio ? this.remoteAudioTracks : this.remoteVideoTracks
+    if (tracks.includes(track)) return
+    tracks.push(track)
+    // Script-side addTrack fires no `addtrack` event, so views would never notice a
+    // track added to a stream they already hold: report a fresh stream object.
+    if (audio) this.remoteAudio = new MediaStream(tracks)
+    else this.remoteVideo = new MediaStream(tracks)
+    this.options.events.remoteMedia({ audio: this.remoteAudio, video: this.remoteVideo })
   }
 
   private async offer(iceRestart: boolean): Promise<void> {

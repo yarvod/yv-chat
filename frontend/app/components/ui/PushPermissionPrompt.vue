@@ -32,7 +32,7 @@ function dismiss(): void {
       <button type="button" class="text-button" @click="dismiss">Не сейчас</button>
       <button
         type="button"
-        class="primary-button"
+        class="button button--primary button--compact"
         :disabled="push.state.value.busy"
         @click="push.enable"
       >

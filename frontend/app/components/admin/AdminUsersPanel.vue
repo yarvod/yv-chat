@@ -4,6 +4,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApplicationError } from '../../application/errors'
 import type { ManagedUser } from '../../domain/accounts/managed-user'
 import type { RegistrationInvitation } from '../../domain/accounts/registration-invitation'
+import AppIcon from '../ui/AppIcon.vue'
 import ManagedUserRow from './ManagedUserRow.vue'
 import TransientCredentialCard from './TransientCredentialCard.vue'
 
@@ -38,6 +39,13 @@ const credential = ref<{
 } | null>(null)
 const pendingAction = ref<{ kind: 'toggle' | 'reset', item: ManagedUser } | null>(null)
 const pendingInvitation = ref<RegistrationInvitation | null>(null)
+
+function formatDate(value: string): string {
+  return new Intl.DateTimeFormat('ru-RU', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(value))
+}
 
 function clearCredential(): void {
   credential.value = null
@@ -205,7 +213,7 @@ onBeforeUnmount(clearCredential)
           <p class="eyebrow">Администрирование</p>
           <h2 id="admin-title">Пользователи</h2>
         </div>
-        <button v-if="!embedded" class="icon-button" type="button" aria-label="Закрыть" @click="close">×</button>
+        <button v-if="!embedded" class="icon-button" type="button" aria-label="Закрыть" @click="close"><AppIcon name="close" /></button>
       </header>
 
       <section class="admin-subsection" aria-labelledby="invitations-title">
@@ -221,7 +229,7 @@ onBeforeUnmount(clearCredential)
             <span>Метка для себя (необязательно)</span>
             <input v-model="invitationLabel" maxlength="80" placeholder="Например, для Васи" autocomplete="off">
           </label>
-          <button class="primary-button compact" type="submit" :disabled="inviteBusy">
+          <button class="button button--primary" type="submit" :disabled="inviteBusy">
             {{ inviteBusy ? 'Создаём…' : 'Создать ссылку и QR' }}
           </button>
         </form>
@@ -232,9 +240,9 @@ onBeforeUnmount(clearCredential)
           <article v-for="item in invitations" v-else :key="item.invitationId" class="registration-invitation-row">
             <span class="managed-user-identity">
               <strong>{{ item.label || 'Без метки' }}</strong>
-              <small>Создал @{{ item.createdByUsername }} · {{ new Date(item.createdAt).toLocaleString() }}</small>
+              <small>Создал @{{ item.createdByUsername }} · {{ formatDate(item.createdAt) }}</small>
               <small v-if="item.registeredUsername">Аккаунт: @{{ item.registeredUsername }}</small>
-              <small v-else>Истекает {{ new Date(item.expiresAt).toLocaleString() }}</small>
+              <small v-else>Истекает {{ formatDate(item.expiresAt) }}</small>
             </span>
             <span class="status-pill" :class="{ active: item.status === 'active' }">
               {{ item.status === 'active' ? 'активно' : item.status === 'used' ? 'использовано' : item.status === 'expired' ? 'истекло' : 'отозвано' }}

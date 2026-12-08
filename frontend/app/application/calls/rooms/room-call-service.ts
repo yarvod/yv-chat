@@ -35,7 +35,10 @@ export interface RoomRemoteView {
   displayName: string
   role: CallParticipantRole
   connected: boolean
-  stream: MediaStream | null
+  /** Remote audio only: play it on its own element, independent of video frames. */
+  audio: MediaStream | null
+  /** Remote camera/screen only: render it muted. */
+  video: MediaStream | null
   peerState: RoomPeerState
 }
 
@@ -45,20 +48,41 @@ export interface RoomCallState {
   localPreview: MediaStream | null
   mediaError: RoomMediaError | null
   microphoneEnabled: boolean
+  /** A microphone is captured; false after a denied capture (the mic button retries). */
+  microphoneAvailable: boolean
   cameraEnabled: boolean
   screenSharing: boolean
   remotes: RoomRemoteView[]
 }
 
+/** What the participant chose on the pre-join screen. */
+export interface RoomJoinPreferences {
+  microphone: boolean
+  camera: boolean
+}
+
+export const DEFAULT_ROOM_JOIN_PREFERENCES: RoomJoinPreferences = { microphone: true, camera: false }
+
 interface Link {
   peer: RoomPeer
   remoteGeneration: number
   localGeneration: number
-  stream: MediaStream | null
+  audio: MediaStream | null
+  video: MediaStream | null
   peerState: RoomPeerState
 }
 
 const MAX_PENDING_SIGNALS = 64
+
+/**
+ * Whether the local participant is in a live call: joined, and the host is
+ * present (or is us). Guests never capture media while they wait for the host;
+ * the server does not relay guest-to-guest signaling without the host anyway.
+ */
+export function roomCallReady(state: CallRoomSessionState): boolean {
+  if (state.ended !== null || state.status !== 'joined' || state.you === null) return false
+  return state.you.role === 'host' || state.participants.some(item => item.role === 'host')
+}
 
 /**
  * Builds one WebRTC link per joined participant on top of the room session.
@@ -73,12 +97,22 @@ export class RoomCallService {
   private iceGeneration: number | null = null
   private mediaStarted = false
   private roomId: string | null = null
+  /** Bumped by stop(): async media work of an earlier run must not touch this one. */
+  private run = 0
+  private preferences: RoomJoinPreferences = DEFAULT_ROOM_JOIN_PREFERENCES
+  /**
+   * The permission probe of the last join click. The real capture waits for it:
+   * a second getUserMedia racing the probe could be the one the probe's late
+   * result mutes (iOS Safari keeps one capture per device), or prompt twice.
+   */
+  private priming: Promise<unknown> = Promise.resolve()
   private queue: Promise<void> = Promise.resolve()
   private current: RoomCallState = {
     media: 'idle',
     localPreview: null,
     mediaError: null,
     microphoneEnabled: false,
+    microphoneAvailable: false,
     cameraEnabled: false,
     screenSharing: false,
     remotes: [],
@@ -105,9 +139,24 @@ export class RoomCallService {
     return () => this.listeners.delete(listener)
   }
 
-  start(roomId: string): void {
+  /**
+   * Call synchronously from the join click, before any other await: the browser
+   * asks for permission inside the gesture and the devices are released at once.
+   * The capture after admission then succeeds without a prompt.
+   */
+  async primeMedia(preferences: RoomJoinPreferences = DEFAULT_ROOM_JOIN_PREFERENCES): Promise<void> {
+    // The microphone is always captured on join (muted if so chosen), so it is
+    // always primed; the camera only when the participant wants it.
+    const priming = this.media.primePermissions({ microphone: true, camera: preferences.camera })
+    this.priming = priming
+    await priming
+  }
+
+  start(roomId: string, preferences: RoomJoinPreferences = DEFAULT_ROOM_JOIN_PREFERENCES): void {
     this.stop()
     this.roomId = roomId
+    this.preferences = { ...preferences }
+    this.emit({ mediaError: null })
     this.unsubscribers = [
       this.session.subscribe(state => this.schedule(state)),
       this.session.onSignal(signal => this.route(signal)),
@@ -116,6 +165,7 @@ export class RoomCallService {
   }
 
   stop(): void {
+    this.run += 1
     for (const unsubscribe of this.unsubscribers) unsubscribe()
     this.unsubscribers = []
     this.roomId = null
@@ -128,20 +178,36 @@ export class RoomCallService {
       media: 'idle',
       localPreview: null,
       microphoneEnabled: false,
+      microphoneAvailable: false,
       cameraEnabled: false,
       screenSharing: false,
     })
   }
 
-  toggleMicrophone(): void {
-    this.media.setMicrophoneEnabled(!this.media.status().microphone)
+  /**
+   * Mute/unmute, or retry the capture when no microphone is available (e.g. it
+   * was denied). Call directly from a click so a retry still has the gesture.
+   */
+  async toggleMicrophone(): Promise<void> {
+    if (!this.mediaStarted) return
+    const status = this.media.status()
+    if (status.microphoneCaptured) {
+      this.media.setMicrophoneEnabled(!status.microphone)
+      this.emitMediaStatus()
+      return
+    }
+    const run = this.run
+    const captured = await this.captureMicrophone()
+    if (this.run !== run) return
+    if (captured) this.clearError('microphone_denied')
+    else this.emit({ mediaError: 'microphone_denied' })
     this.emitMediaStatus()
   }
 
   async toggleCamera(): Promise<void> {
     try {
       await this.media.setCameraEnabled(!this.media.status().camera)
-      this.emit({ mediaError: null })
+      this.clearError('camera_failed')
     } catch {
       this.emit({ mediaError: 'camera_failed' })
     }
@@ -157,7 +223,7 @@ export class RoomCallService {
     }
     try {
       await this.media.startScreenShare()
-      this.emit({ mediaError: null })
+      this.clearError('screen_failed')
     } catch {
       this.emit({ mediaError: 'screen_failed' })
     }
@@ -174,6 +240,8 @@ export class RoomCallService {
     if (state.ended !== null || state.status !== 'joined' || state.you === null) {
       this.closeAll()
       if (state.ended !== null && this.mediaStarted) {
+        // A capture still in flight must not finish (or turn the camera on) later.
+        this.run += 1
         this.media.stop()
         this.mediaStarted = false
         this.emitMediaStatus()
@@ -181,16 +249,8 @@ export class RoomCallService {
       return
     }
     if (!this.mediaStarted) {
-      this.mediaStarted = true
-      this.emit({ media: 'starting' })
-      try {
-        await this.media.startMicrophone()
-        this.emit({ media: 'ready', mediaError: null })
-      } catch {
-        // Without a microphone the participant can still listen and watch.
-        this.emit({ media: 'ready', mediaError: 'microphone_denied' })
-      }
-      this.emitMediaStatus()
+      if (!roomCallReady(state)) return
+      this.startMedia()
     }
     if (this.iceGeneration !== state.you.generation) {
       try {
@@ -234,8 +294,9 @@ export class RoomCallService {
                 payload,
               })
             },
-            remoteStream: stream => {
-              link.stream = stream
+            remoteMedia: media => {
+              link.audio = media.audio
+              link.video = media.video
               this.emitRemotes()
             },
             state: peerState => {
@@ -246,7 +307,8 @@ export class RoomCallService {
         }),
         remoteGeneration,
         localGeneration: you.generation,
-        stream: null,
+        audio: null,
+        video: null,
         peerState: 'connecting',
       }
       this.links.set(participant.participantId, link)
@@ -313,20 +375,67 @@ export class RoomCallService {
         displayName: participant.displayName,
         role: participant.role,
         connected: participant.connected,
-        stream: link.stream,
+        audio: link.audio,
+        video: link.video,
         peerState: link.peerState,
       })
     }
     this.emit({ remotes })
   }
 
+  /**
+   * First capture after joining. Links are built without waiting for it: an
+   * unanswered permission prompt must not keep the participant from hearing the
+   * others. Captured tracks reach every link through onTracksChanged.
+   */
+  private startMedia(): void {
+    this.mediaStarted = true
+    this.emit({ media: 'starting' })
+    void this.captureInitialMedia(this.run)
+  }
+
+  private async captureInitialMedia(run: number): Promise<void> {
+    // primePermissions never rejects; its devices are released before we capture.
+    await this.priming
+    if (this.run !== run) return
+    // Without a microphone the participant can still listen and watch.
+    let error: RoomMediaError | null = (await this.captureMicrophone()) ? null : 'microphone_denied'
+    if (this.run !== run) return
+    if (error === null && !this.preferences.microphone) this.media.setMicrophoneEnabled(false)
+    if (this.preferences.camera) {
+      try {
+        await this.media.setCameraEnabled(true)
+      } catch {
+        error ??= 'camera_failed'
+      }
+      if (this.run !== run) return
+    }
+    this.emit(error === null ? { media: 'ready' } : { media: 'ready', mediaError: error })
+    this.emitMediaStatus()
+  }
+
+  /** Clear only the error a successful action resolved, not an unrelated one. */
+  private clearError(resolved: RoomMediaError): void {
+    if (this.current.mediaError === resolved) this.emit({ mediaError: null })
+  }
+
+  private async captureMicrophone(): Promise<boolean> {
+    try {
+      await this.media.startMicrophone()
+      return true
+    } catch {
+      return false
+    }
+  }
+
   private emitMediaStatus(): void {
     const status = this.mediaStarted
       ? this.media.status()
-      : { microphone: false, camera: false, screen: false }
+      : { microphone: false, microphoneCaptured: false, camera: false, screen: false }
     this.emit({
       localPreview: this.mediaStarted ? this.media.preview() : null,
       microphoneEnabled: status.microphone,
+      microphoneAvailable: status.microphoneCaptured,
       cameraEnabled: status.camera,
       screenSharing: status.screen,
     })

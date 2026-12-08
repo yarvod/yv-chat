@@ -1,4 +1,5 @@
 import type {
+  RoomCaptureRequest,
   RoomLocalMedia,
   RoomLocalMediaStatus,
   RoomOutgoingTracks,
@@ -38,6 +39,29 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
 
   preview(): MediaStream {
     return this.current
+  }
+
+  async primePermissions(request: RoomCaptureRequest): Promise<RoomCaptureRequest> {
+    const none: RoomCaptureRequest = { microphone: false, camera: false }
+    if (!request.microphone && !request.camera) return none
+    try {
+      // getUserMedia must be the first call so the click's activation still holds.
+      const stream = await this.devices.getUserMedia({
+        audio: request.microphone ? MICROPHONE : false,
+        video: request.camera ? CAMERA : false,
+      })
+      const granted = {
+        microphone: stream.getAudioTracks().length > 0,
+        camera: stream.getVideoTracks().length > 0,
+      }
+      // Nothing stays live while the guest waits in the lobby.
+      for (const track of stream.getTracks()) track.stop()
+      return granted
+    } catch {
+      // A busy or missing camera must not cost the microphone permission.
+      if (!request.microphone || !request.camera) return none
+      return this.primePermissions({ microphone: true, camera: false })
+    }
   }
 
   async startMicrophone(): Promise<void> {
@@ -99,6 +123,7 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
   status(): RoomLocalMediaStatus {
     return {
       microphone: this.microphone?.enabled ?? false,
+      microphoneCaptured: this.microphone !== null,
       camera: this.camera !== null,
       screen: this.screen !== null,
     }

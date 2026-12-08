@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 
 import { usePushNotifications } from '../../presentation/composables/usePushNotifications'
+import AppIcon from '../ui/AppIcon.vue'
 
 const push = usePushNotifications()
 const { $frontend } = useNuxtApp()
@@ -28,7 +29,7 @@ onMounted(() => void push.inspect())
 <template>
   <article class="settings-card settings-card--wide notification-settings-card">
     <div class="settings-card__heading">
-      <span class="settings-icon">◉</span>
+      <span class="settings-icon"><AppIcon name="bell" /></span>
       <div>
         <h2>Системные уведомления</h2>
         <p>{{ statusLabel }}</p>
@@ -48,7 +49,7 @@ onMounted(() => void push.inspect())
       <button
         v-if="enabled"
         type="button"
-        class="secondary-button"
+        class="button button--secondary button--compact"
         :disabled="push.state.value.busy"
         @click="push.disable"
       >
@@ -57,7 +58,7 @@ onMounted(() => void push.inspect())
       <button
         v-else
         type="button"
-        class="primary-button"
+        class="button button--primary button--compact"
         :disabled="push.state.value.busy || ['unsupported', 'denied', 'server-disabled'].includes(push.state.value.status)"
         @click="push.enable"
       >

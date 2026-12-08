@@ -6,6 +6,7 @@ import type { DisplayedPairing } from '../../application/accounts/device-pairing
 import type { DeviceHistorySyncProgress } from '../../application/device-crypto/synchronize-device-history'
 import type { DevicePairingView } from '../../domain/accounts/device-pairing'
 import { useAuth } from '../../presentation/composables/useAuth'
+import AppIcon from '../ui/AppIcon.vue'
 import DeviceQrScanner from './DeviceQrScanner.vue'
 
 const { $frontend } = useNuxtApp()
@@ -294,7 +295,7 @@ onMounted(() => {
 <template>
   <article class="settings-card settings-card--wide">
     <div class="settings-card__heading">
-      <span class="settings-icon">▣</span>
+      <span class="settings-icon"><AppIcon name="qr-code" /></span>
       <div><h2>Подключить или синхронизировать по QR</h2><p>Один QR подключает новое устройство либо объединяет историю уже авторизованных устройств.</p></div>
     </div>
     <p v-if="message" class="settings-message" role="status">{{ message }}</p>

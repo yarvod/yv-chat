@@ -44,6 +44,7 @@ import {
   QUICK_REACTIONS,
 } from '../../presentation/chat/reaction-palette'
 import AppIcon from '../ui/AppIcon.vue'
+import BrandMark from '../ui/BrandMark.vue'
 import MessageAttachments from './MessageAttachments.vue'
 import MessageText from './MessageText.vue'
 import ReplyImageThumbnail from './ReplyImageThumbnail.vue'
@@ -2204,7 +2205,7 @@ onBeforeUnmount(() => {
   </section>
 
   <section v-else class="conversation-placeholder">
-    <span class="brand-mark large">Y</span>
+    <BrandMark size="large" />
     <h2>Выберите диалог</h2>
     <p>Или создайте новый с помощью кнопки «+».</p>
   </section>

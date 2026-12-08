@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
+import AppIcon from '../ui/AppIcon.vue'
+
 const props = defineProps<{
   busy: boolean
   message: string | null
@@ -56,7 +58,7 @@ function submit(): void {
       </label>
 
       <div class="device-hint" aria-label="Устройство определяется автоматически">
-        <span class="device-hint__icon">◈</span>
+        <span class="device-hint__icon" aria-hidden="true"><AppIcon name="devices" /></span>
         <span><small>Это устройство</small><strong>{{ deviceLabel }}</strong></span>
         <span class="device-hint__auto">авто</span>
       </div>

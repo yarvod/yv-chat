@@ -58,6 +58,7 @@ function submit(): void {
       </label>
       <fieldset>
         <legend>Участники</legend>
+        <p v-if="candidates.length === 0" class="muted">Других пользователей пока нет.</p>
         <label v-for="user in candidates" :key="user.userId" class="check-row">
           <input v-model="selectedUserIds" type="checkbox" :value="user.userId">
           <span>{{ user.displayName }} <small>@{{ user.username }}</small></span>
@@ -67,7 +68,7 @@ function submit(): void {
 
     <div class="form-actions">
       <button class="text-button" type="button" @click="emit('cancel')">Отмена</button>
-      <button class="primary-button compact" type="submit" :disabled="busy">
+      <button class="button button--primary button--compact" type="submit" :disabled="busy">
         {{ busy ? 'Создаём…' : 'Создать' }}
       </button>
     </div>
