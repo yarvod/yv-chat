@@ -1379,8 +1379,32 @@ describe('message panel', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('Bob печатает')
+    // The direct chat's title already names Bob; the status must not repeat (and hide) it.
+    expect(wrapper.get('.typing-label').text()).toBe('печатает…')
     expect(wrapper.get('.connection-dot').attributes('title')).toBe('Переподключаем синхронизацию')
+  })
+
+  it('names the typing members in a group chat', () => {
+    const wrapper = mount(MessagePanel, {
+      props: {
+        conversation: { ...conversation, conversationType: 'group', title: 'Team' },
+        messages: [],
+        actorUserId: 'alice-id',
+        sending: false,
+        protectionSecure: false,
+        protectionLabel: 'Тестовый режим без E2EE',
+        sendMessage: vi.fn(),
+        deleteMessage: vi.fn(),
+        deletingMessageId: null,
+        typingActorIds: ['bob-id'],
+        onlineActorIds: [],
+        deliveryStates: [],
+        connectionState: 'connected',
+        setTyping: vi.fn(),
+      },
+    })
+
+    expect(wrapper.get('.typing-label').text()).toBe('Bob печатает…')
   })
 
   it('shows delivered only after a recipient aggregate reaches the own message', async () => {

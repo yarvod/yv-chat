@@ -381,9 +381,11 @@ const typingLabel = computed(() => {
     .map(actorId => props.conversation?.members.find(member => member.userId === actorId)?.displayName)
     .filter((name): name is string => Boolean(name))
   if (names.length === 0) return null
+  // A direct chat's title already names the peer: a long name would hide "печатает".
+  if (props.conversation?.conversationType === 'direct') return 'печатает'
   if (names.length === 1) return `${names[0]} печатает`
   if (names.length === 2) return `${names[0]} и ${names[1]} печатают`
-  return `${names.length} участника печатают`
+  return `${names.length} ${names.length < 5 ? 'участника' : 'участников'} печатают`
 })
 
 const presenceLabel = computed(() => {

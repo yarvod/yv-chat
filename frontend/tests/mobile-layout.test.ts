@@ -88,6 +88,18 @@ describe('mobile application shell', () => {
     expect(css).toContain('.product-shell--conversation .mobile-tabs { display: none; }')
   })
 
+  it('keeps the conversation pane at viewport width when the header text grows', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
+    const mobileBlock = css.slice(css.indexOf('@media (max-width: 840px)'))
+
+    // An implicit `auto` column (or `1fr`) grows to the widest row, e.g. a long
+    // "… печатает" status, and the clipped panel then cuts off its right side.
+    expect(css).toMatch(/\.message-panel \{[^}]*grid-template-columns: minmax\(0, 1fr\);/)
+    expect(mobileBlock).toMatch(/\.messenger-shell \{[^}]*grid-template-columns: minmax\(0, 1fr\);/)
+    expect(css).toMatch(/\.conversation-header h2 \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/)
+    expect(css).toMatch(/\.conversation-header-status \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/)
+  })
+
   it('suppresses app-shell double-tap zoom without taking custom media gestures', () => {
     const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
 

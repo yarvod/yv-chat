@@ -11,7 +11,21 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — WP-160 link-based call rooms (BL-086)
+## Latest rollout — WP-161 rooms page, call screen and room audio fix (BL-086)
+
+- Deployed on 2026-12-08 from `95233efac00b2d6f17493ad61e8d50c1a82e17bb` (frontend
+  only: `/rooms` in the messenger shell, new call screen and host panel, `BUG-169`
+  remote audio without camera, `BUG-170` design pass).
+  [Production workflow 48021702267](https://github.com/yarvod/yv-chat/actions/runs/48021702267)
+  passed verification, both image builds and rollout; CI `48021702259` passed.
+  No migration, Nginx or coturn change.
+- Production probes: health 200, `/call` 200 and anonymous room list 401 on both
+  origins.
+- Physical checks pending: remote audio heard with the camera off between two real
+  devices (including iOS Safari), permission prompt on the join click, knock toasts
+  and the host panel on a phone.
+
+## Prior rollout — WP-160 link-based call rooms (BL-086)
 
 - Deployed on 2026-12-08 from `13028701610a4632ddd715b38dafd92f7dd4d48e` (rooms slices
   `WP-155`–`WP-158` plus the pre-release review fixes `BUG-168`).
