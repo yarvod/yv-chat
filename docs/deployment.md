@@ -11,7 +11,17 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — WP-161 rooms page, call screen and room audio fix (BL-086)
+## Latest rollout — BUG-171 chat header overflow on phones
+
+- Deployed on 2026-12-09 from `7b1d5f7` (frontend only: the conversation pane stays
+  within the screen when the header status or chat name is long; direct-chat typing
+  status is just "печатает").
+  [Production workflow 48297402528](https://github.com/yarvod/yv-chat/actions/runs/48297402528)
+  passed verification, both image builds and rollout; CI `48297402498` passed.
+- Production probes: health 200 and `/chat` 200 on both origins; the served CSS has
+  `.message-panel` and the mobile `.messenger-shell` on `minmax(0,1fr)`.
+
+## Prior rollout — WP-161 rooms page, call screen and room audio fix (BL-086)
 
 - Deployed on 2026-12-08 from `95233efac00b2d6f17493ad61e8d50c1a82e17bb` (frontend
   only: `/rooms` in the messenger shell, new call screen and host panel, `BUG-169`
