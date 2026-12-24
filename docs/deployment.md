@@ -11,7 +11,26 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — BUG-171 chat header overflow on phones
+## Latest rollout — WP-162 steadier room calls, share target and install prompt
+
+- Deployed on 2026-12-25 from `962b6afba886ee23f1b03a1e035961f818512b51` (room call
+  resume without rebuilding media, microphone recovery, Web Share Target, install
+  suggestion, `BUG-172`–`BUG-176`).
+  [Production workflow 51681418737](https://github.com/yarvod/yv-chat/actions/runs/51681418737)
+  passed verification, both image builds and rollout; CI `51681418812` passed.
+  No migration or coturn change; neighboring container IDs are unchanged.
+- Production probes on both origins: health, `/chat`, `/call`, `/login`, manifest with
+  `share_target`, `sw.js`, `sw-share.js` and screenshots 200; anonymous room list 401;
+  unauthenticated realtime upgrade 403.
+- Host Nginx, applied after the rollout with backup
+  `snippets/yv-chat-server.conf.before-share-target-962b6af`: `location = /share-target`
+  for both origins; `nginx -t` passed, reload done. `POST /share-target` returns 303 to
+  `/chat?share=unavailable` from Nginx itself.
+- Physical checks pending: backgrounding and a Wi-Fi/LTE switch during a room call,
+  sharing text and a file into the installed Android app, installation from Chrome and
+  Edge on Windows, the iOS instruction.
+
+## Prior rollout — BUG-171 chat header overflow on phones
 
 - Deployed on 2026-12-09 from `7b1d5f7` (frontend only: the conversation pane stays
   within the screen when the header status or chat name is long; direct-chat typing
@@ -484,11 +503,11 @@ The manually maintained production ingress must preserve this application contra
   per-IP `limit_req` zone `yv_chat_call_room_join_per_ip` (10 requests/minute,
   burst 5) and a `4k` body limit (applied 2026-12-08). It is the public guest entry
   and must not share the general API budget.
-- `location = /share-target { return 303 /chat?share=unavailable; }` (`WP-162`, **not
-  applied yet**). The installed PWA's Service Worker answers this POST on the device; the
+- `location = /share-target { return 303 /chat?share=unavailable; }` (`WP-162`,
+  applied 2026-12-25). The installed PWA's Service Worker answers this POST on the device; the
   rule only drops the plaintext body if the worker is missing. Without it the request
-  reaches the frontend container, which also redirects without reading the body, but
-  Nginx may buffer the upload to disk first.
+  would reach the frontend container, which also redirects without reading the body, but
+  Nginx could buffer the upload to disk first.
 
 Browser cookies, Service Worker, IndexedDB and E2EE device state remain origin-scoped:
 signing in on the second domain creates a separate browser session/device and does not
