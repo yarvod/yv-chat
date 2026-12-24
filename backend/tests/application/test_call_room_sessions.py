@@ -130,6 +130,63 @@ async def test_new_connection_replaces_old_and_bumps_generation() -> None:
     assert h.take(host_conn) == []
 
 
+async def test_resuming_transport_keeps_generation_so_live_media_survives() -> None:
+    h = Harness()
+    guest_id, first, second, host_conn = uuid4(), uuid4(), uuid4(), uuid4()
+    await h.coordinator.connect(h.host(), host_conn)
+    await h.coordinator.connect(h.guest(guest_id, approved=True), first)
+    joined = h.last_state(first).you
+    await h.coordinator.disconnect(first)
+    h.take(host_conn)
+
+    await h.coordinator.connect(
+        h.guest(guest_id, approved=True), second, resume_generation=joined.generation
+    )
+
+    assert h.last_state(second).you == joined
+    # The others still learn that signaling is back, with the unchanged generation.
+    assert h.take(host_conn) == [ParticipantJoinedEvent(joined)]
+
+
+async def test_resume_joins_afresh_when_the_generation_is_not_the_live_one() -> None:
+    h = Harness()
+    guest_id, first, second, third = uuid4(), uuid4(), uuid4(), uuid4()
+    await h.coordinator.connect(h.host(), uuid4())
+    await h.coordinator.connect(h.guest(guest_id, approved=True), first)
+    stale = h.last_state(first).you.generation
+    # Another tab took over, so the first page's peer connections are obsolete.
+    await h.coordinator.connect(h.guest(guest_id, approved=True), second)
+    taken_over = h.last_state(second).you
+
+    await h.coordinator.connect(h.guest(guest_id, approved=True), third, resume_generation=stale)
+    current = h.last_state(third).you.generation
+    assert current > taken_over.generation
+
+    # After the grace period the seat is gone: a new participant, not a resumed one.
+    await h.coordinator.disconnect(third)
+    h.clock.instant = NOW + timedelta(seconds=46)
+    late = uuid4()
+    await h.coordinator.connect(h.guest(guest_id, approved=True), late, resume_generation=current)
+    rejoined = h.last_state(late).you
+    assert rejoined.participant_id != taken_over.participant_id
+    assert rejoined.generation > current
+
+
+async def test_waiting_guest_cannot_resume_into_a_seat() -> None:
+    h = Harness()
+    guest_id, first, second = uuid4(), uuid4(), uuid4()
+    await h.coordinator.connect(h.guest(guest_id, approved=False), first)
+    generation = h.last_state(first).you.generation
+
+    await h.coordinator.connect(
+        h.guest(guest_id, approved=False), second, resume_generation=generation
+    )
+
+    state = h.last_state(second)
+    assert state.status is CallParticipantStatus.WAITING_APPROVAL
+    assert state.you.generation > generation
+
+
 async def test_signals_reach_only_the_current_generation_of_joined_participants() -> None:
     h = Harness(max_participants=3)
     host_conn, guest_conn, waiting_conn = uuid4(), uuid4(), uuid4()

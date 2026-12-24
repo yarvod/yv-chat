@@ -3,6 +3,16 @@
 export const MAX_SDP_LENGTH = 60_000
 export const MAX_CANDIDATE_LENGTH = 2_048
 
+export interface RoomDescription {
+  sdp: string
+  /**
+   * Which offer this is, or which offer this answers. After a repeated offer a late
+   * answer to the previous one must not be applied: its ICE credentials are obsolete.
+   * Null from clients that do not number their offers.
+   */
+  offerId: number | null
+}
+
 export interface RoomIceCandidate {
   candidate: string
   sdpMid: string | null
@@ -24,16 +34,19 @@ function parseObject(payload: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-export function encodeDescription(sdp: string): string {
-  return JSON.stringify({ sdp })
+export function encodeDescription({ sdp, offerId }: RoomDescription): string {
+  return JSON.stringify(offerId === null ? { sdp } : { sdp, offer_id: offerId })
 }
 
-export function decodeDescription(payload: string): string {
-  const { sdp } = parseObject(payload)
+export function decodeDescription(payload: string): RoomDescription {
+  const { sdp, offer_id: offerId } = parseObject(payload)
   if (typeof sdp !== 'string' || sdp.length === 0 || sdp.length > MAX_SDP_LENGTH) {
     throw new InvalidRoomSignalError('invalid session description')
   }
-  return sdp
+  if (offerId !== undefined && !Number.isSafeInteger(offerId)) {
+    throw new InvalidRoomSignalError('invalid offer id')
+  }
+  return { sdp, offerId: typeof offerId === 'number' ? offerId : null }
 }
 
 export function encodeCandidate(candidate: RoomIceCandidate): string {

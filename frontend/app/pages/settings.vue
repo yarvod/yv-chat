@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
+import InstallAppCard from '../components/settings/InstallAppCard.vue'
 import DeviceSessionsCard from '../components/settings/DeviceSessionsCard.vue'
 import DevicePairingCard from '../components/settings/DevicePairingCard.vue'
 import DeviceStorageCard from '../components/settings/DeviceStorageCard.vue'
@@ -75,6 +76,7 @@ async function logoutCurrentDevice(): Promise<void> {
         <div class="settings-card__heading"><span class="settings-icon"><AppIcon name="vibration" /></span><div><h2>Тактильный отклик</h2><p>{{ $frontend.platform.native ? 'Использует системный haptics engine устройства.' : 'Работает только там, где браузер поддерживает vibration/haptics.' }}</p></div></div>
         <label class="switch-row"><span>{{ preferences.hapticsEnabled.value ? 'Включён' : 'Выключен' }}</span><input type="checkbox" :checked="preferences.hapticsEnabled.value" @change="preferences.setHaptics(($event.target as HTMLInputElement).checked)"><i /></label>
       </article>
+      <InstallAppCard v-if="!$frontend.platform.native" />
       <article class="settings-card settings-card--wide">
         <div class="settings-card__heading"><span class="settings-icon"><AppIcon name="monitor" /></span><div><h2>Метаданные браузера</h2><p>{{ device.label }}</p></div></div>
         <dl class="device-details"><div><dt>Браузер</dt><dd>{{ device.browser }}</dd></div><div><dt>Система</dt><dd>{{ device.operatingSystem }}</dd></div><div><dt>Класс</dt><dd>{{ device.deviceClass }}</dd></div></dl>

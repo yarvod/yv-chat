@@ -3,6 +3,7 @@ import { computed } from 'vue'
 
 import LoginForm from '../components/auth/LoginForm.vue'
 import LoginDevicePairing from '../components/auth/LoginDevicePairing.vue'
+import InstallAppPrompt from '../components/ui/InstallAppPrompt.vue'
 import { useAuth } from '../presentation/composables/useAuth'
 
 definePageMeta({ layout: 'auth', middleware: 'guest' })
@@ -40,5 +41,6 @@ async function paired(): Promise<void> {
       @retry="retrySession"
     />
     <LoginDevicePairing v-if="auth.state.value.phase !== 'offline'" @authorized="paired" />
+    <InstallAppPrompt card />
   </div>
 </template>

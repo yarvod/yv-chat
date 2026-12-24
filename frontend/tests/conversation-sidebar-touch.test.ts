@@ -5,10 +5,12 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, h, reactive, type PropType } from 'vue'
 
+import type { IncomingShare } from '../app/application/messaging/incoming-share'
 import ChatWorkspace from '../app/components/chat/ChatWorkspace.vue'
 import ConversationSidebar from '../app/components/chat/ConversationSidebar.vue'
 import type { CurrentAccount } from '../app/domain/accounts/account'
 import type { Conversation } from '../app/domain/messaging/models'
+import { useIncomingShare } from '../app/presentation/composables/useIncomingShare'
 import {
   conversationAudioPlayerKey,
   createConversationAudioPlayerController,
@@ -100,7 +102,9 @@ const MessagePanelStub = defineComponent({
   inheritAttrs: false,
   props: {
     conversation: { type: Object as PropType<Conversation | null>, default: null },
+    sharedContent: { type: Object as PropType<IncomingShare | null>, default: null },
   },
+  emits: ['sharedContentTaken'],
   setup(props) {
     return () => {
       const conversationId = props.conversation?.conversationId ?? null
@@ -114,6 +118,8 @@ function subscription() {
   return vi.fn(() => vi.fn())
 }
 
+const receiveShare = vi.fn<(shareId: string) => Promise<IncomingShare | null>>()
+
 function mountWorkspace(initialQuery: RouteQuery = {}) {
   const harness = createMessenger([alice, bob])
   messengerHarness.current = harness.messenger
@@ -125,6 +131,8 @@ function mountWorkspace(initialQuery: RouteQuery = {}) {
   const $frontend = {
     createRealtimeSync: () => ({ start: vi.fn(), stop: vi.fn(), catchUpNow: vi.fn().mockResolvedValue(undefined) }),
     createVoiceCalls: () => ({ subscribe: subscription(), dispose: vi.fn(), apply: vi.fn(), hangup: vi.fn() }),
+    createScreenWakeLock: () => ({ hold: vi.fn() }),
+    receiveIncomingShare: { execute: receiveShare },
     createTypingIndicators: () => ({ subscribe: subscription(), setLocal: vi.fn(), apply: vi.fn(), clear: vi.fn(), clearRemote: vi.fn() }),
     createPresenceIndicators: () => ({ subscribe: subscription(), apply: vi.fn(), clear: vi.fn() }),
     haptics: { perform: vi.fn() },
@@ -292,5 +300,47 @@ describe('conversation list touch selection', () => {
     expect(css).toContain('@media (hover: hover) and (pointer: fine) { .conversation-row:hover')
     expect(css).not.toMatch(/(?:^|\n)\.conversation-row:hover/)
     expect(mobileBlock).toMatch(/\.conversation-row\.active \{[^}]*background: transparent;[^}]*box-shadow: none;/)
+  })
+})
+
+describe('incoming share', () => {
+  const share: IncomingShare = { text: 'https://example.org', truncated: false, files: [] }
+
+  it('goes only to the chat chosen after it arrived, once', async () => {
+    const { wrapper, finishLoad } = mountWorkspace()
+    mounted = wrapper
+    finishLoad()
+    await flushPromises()
+    const panel = () => wrapper.findComponent(MessagePanelStub)
+
+    receiveShare.mockResolvedValueOnce(share)
+    await useIncomingShare().receive('share-1')
+    await flushPromises()
+    expect(wrapper.get('.incoming-share').text()).toContain('https://example.org')
+    // Alice is open as the startup default; nobody chose her for the share.
+    expect(panel().props('sharedContent')).toBeNull()
+
+    await conversationRow(wrapper, 'Bob').trigger('click')
+    await flushPromises()
+    expect(panel().props('conversation')).toMatchObject({ conversationId: 'conversation-b' })
+    expect(panel().props('sharedContent')).toEqual(share)
+
+    panel().vm.$emit('sharedContentTaken')
+    await flushPromises()
+    expect(panel().props('sharedContent')).toBeNull()
+    expect(wrapper.find('.incoming-share').exists()).toBe(false)
+  })
+
+  it('can be cancelled and explains a share that never arrived', async () => {
+    const { wrapper, finishLoad } = mountWorkspace()
+    mounted = wrapper
+    finishLoad()
+    receiveShare.mockResolvedValueOnce(null)
+    await useIncomingShare().receive('gone')
+    await flushPromises()
+    expect(wrapper.get('.incoming-share[role="alert"]').text()).toContain('ещё раз')
+
+    await wrapper.get('.incoming-share button').trigger('click')
+    expect(wrapper.find('.incoming-share').exists()).toBe(false)
   })
 })

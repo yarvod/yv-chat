@@ -66,13 +66,28 @@ class FakeScheduler implements Scheduler {
 }
 
 class FakeSessionGateway implements CallRoomSessionGateway {
-  readonly connections: { roomId: string, callbacks: CallRoomSessionCallbacks, closed: boolean, left: boolean }[] = []
+  readonly connections: {
+    roomId: string
+    callbacks: CallRoomSessionCallbacks
+    resumeGeneration: number | null
+    /** Null while still connecting, like a socket that has not opened yet. */
+    silentMs: number | null
+    closed: boolean
+    left: boolean
+  }[] = []
 
-  connect(roomId: string, callbacks: CallRoomSessionCallbacks): CallRoomSessionConnection {
-    const entry = { roomId, callbacks, closed: false, left: false }
+  connect(
+    roomId: string,
+    callbacks: CallRoomSessionCallbacks,
+    resumeGeneration: number | null,
+  ): CallRoomSessionConnection {
+    const entry = { roomId, callbacks, resumeGeneration, silentMs: null as number | null, closed: false, left: false }
     this.connections.push(entry)
     return {
       sendSignal: () => true,
+      dropIfSilent: maxSilenceMs => {
+        if (entry.silentMs !== null && entry.silentMs >= maxSilenceMs) callbacks.onClose({ unauthorized: false, code: 4000 })
+      },
       leave: () => { entry.left = true },
       close: () => { entry.closed = true },
     }
@@ -221,6 +236,80 @@ describe('call room session service', () => {
     expect(service.state.connection).toBe('open')
   })
 
+  it('resumes its generation so peer connections outlive a signaling outage', () => {
+    const gateway = new FakeSessionGateway()
+    const scheduler = new FakeScheduler()
+    const service = new CallRoomSessionService(gateway, scheduler)
+    const restored = vi.fn()
+    service.onRestored(restored)
+    const you = { participantId: 'me', displayName: 'Bob', role: 'guest' as const, generation: 7, connected: true }
+    const host = { participantId: 'host-p', displayName: 'Alice', role: 'host' as const, generation: 3, connected: true }
+    const state = {
+      type: 'session_state' as const, you, status: 'joined' as const, participants: [host], waiting: [], maxParticipants: 2,
+    }
+
+    service.start('room-1')
+    gateway.last.onFrame({ ...state, status: 'waiting_approval', participants: [] })
+    gateway.last.onClose({ unauthorized: false, code: 1006 })
+    scheduler.scheduled.at(-1)?.callback()
+    gateway.last.onFrame(state)
+    // Neither the first join nor a waiting guest has peer connections to resume.
+    expect(gateway.connections.map(item => item.resumeGeneration)).toEqual([null, null])
+    expect(restored).not.toHaveBeenCalled()
+
+    gateway.last.onClose({ unauthorized: false, code: 1006 })
+    scheduler.scheduled.at(-1)?.callback()
+    expect(gateway.connections.at(-1)?.resumeGeneration).toBe(7)
+    gateway.last.onFrame(state)
+    expect(restored.mock.calls).toEqual([[null]])
+
+    // The other side came back on the same generation, then after a reload.
+    gateway.last.onFrame({ type: 'participant_reconnecting', participantId: 'host-p' })
+    gateway.last.onFrame({ type: 'participant_joined', participant: host })
+    expect(restored.mock.calls).toEqual([[null], ['host-p']])
+    gateway.last.onFrame({ type: 'participant_joined', participant: { ...host, generation: 9 } })
+    expect(restored).toHaveBeenCalledTimes(2)
+
+    // Too late: the server seated us afresh, so there is nothing to restore.
+    gateway.last.onClose({ unauthorized: false, code: 1006 })
+    scheduler.scheduled.at(-1)?.callback()
+    gateway.last.onFrame({ ...state, you: { ...you, participantId: 'me-2', generation: 12 } })
+    expect(restored).toHaveBeenCalledTimes(2)
+  })
+
+  it('replaces a dead socket at once when the page or the network is back', () => {
+    const gateway = new FakeSessionGateway()
+    const network = new FakeNetwork()
+    let shown: (() => void) | null = null
+    const service = new CallRoomSessionService(gateway, new FakeScheduler(), network, {
+      isVisible: () => true,
+      subscribe: listener => {
+        shown = listener
+        return () => { shown = null }
+      },
+    })
+    service.start('room-1')
+    const show = (): void => { (shown as (() => void) | null)?.() }
+
+    // The server was heard moments ago: keep the socket.
+    gateway.connections[0]!.silentMs = 3_000
+    show()
+    expect(gateway.connections).toHaveLength(1)
+
+    gateway.connections[0]!.silentMs = 40_000
+    show()
+    expect(gateway.connections).toHaveLength(2)
+
+    // A socket opened over the previous network is not worth waiting for.
+    gateway.connections[1]!.silentMs = 0
+    network.listener?.(true)
+    expect(gateway.connections).toHaveLength(3)
+
+    service.stop()
+    expect(shown).toBeNull()
+    expect(network.listener).toBeNull()
+  })
+
   it('stops for good when removed or unauthorized and forwards signals', () => {
     const gateway = new FakeSessionGateway()
     const scheduler = new FakeScheduler()
@@ -248,6 +337,7 @@ describe('call room UI', () => {
   it('shows a room link only while this tab knows it and rotates it on request', async () => {
     const rotate = vi.fn(async () => ({ room: { ...ROOM, linkVersion: 2 }, linkSecret: 'new-secret' }))
     const admit = vi.fn(async () => ({}))
+    const shareLink = vi.fn(async () => undefined)
     vi.stubGlobal('useNuxtApp', () => ({
       $frontend: {
         listCallRoomGuests: {
@@ -260,6 +350,7 @@ describe('call room UI', () => {
         admitCallRoomGuest: { execute: admit },
         buildCallRoomLink: { execute: (secret: string) => `https://chat.example/call#token=${secret}` },
         clipboard: { writeText: vi.fn(async () => undefined) },
+        shareSheet: { available: () => true, shareLink },
       },
     }))
     const wrapper = mount(CallRoomSettingsPanel, {
@@ -279,6 +370,11 @@ describe('call room UI', () => {
       .toBe('https://chat.example/call#token=new-secret')
     expect(wrapper.findAll('button').some(button => button.text() === 'Перевыпустить ссылку')).toBe(true)
 
+    await wrapper.findAll('button').find(button => button.text() === 'Поделиться')?.trigger('click')
+    expect(shareLink).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'https://chat.example/call#token=new-secret' }),
+    )
+
     await wrapper.findAll('button').find(button => button.text() === 'Впустить')?.trigger('click')
     await flushPromises()
     expect(admit).toHaveBeenCalledWith('room-1', 'guest-1')
@@ -297,8 +393,9 @@ describe('call room UI', () => {
     vi.stubGlobal('useNuxtApp', () => ({
       $frontend: {
         createCallRoomSession: () => service,
+        createScreenWakeLock: () => ({ hold: vi.fn() }),
         createRoomCall: () => ({
-          state: { media: 'idle', localPreview: null, mediaError: null, microphoneEnabled: false, microphoneAvailable: false, cameraEnabled: false, screenSharing: false, remotes: [] },
+          state: { media: 'idle', localPreview: null, mediaError: null, microphoneEnabled: false, microphoneAvailable: false, microphoneInterrupted: false, cameraEnabled: false, screenSharing: false, remotes: [] },
           screenShareSupported: false,
           subscribe: () => () => undefined,
           primeMedia: vi.fn(async () => undefined),

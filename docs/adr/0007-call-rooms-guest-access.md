@@ -111,7 +111,7 @@ Participants:
 
 - `participant_id` is random per live call and stable across reconnects inside the
   disconnect grace; it never equals a user, device or guest id. Each connection gets
-  a new monotonic `generation`.
+  a new monotonic `generation`, unless it resumes the previous one (below).
 - A new connection of the same participant (owner account or guest access) replaces
   the old one, which receives `removed` (`replaced`) and close `4409`.
 - Guest statuses: `waiting_approval`, `waiting_seat` (approved, room full),
@@ -122,6 +122,13 @@ Participants:
   A waiting guest who disconnects is dropped immediately.
 - Guests without the owner for longer than the lone-guest timeout are removed
   (`host_timeout`) but keep their durable approval.
+
+Resuming (`WP-162`): a client whose socket dropped reconnects with `?resume=<generation>`.
+If that participant is still in its grace period and the generation is its latest one, the
+server keeps the generation, so peers keep their `RTCPeerConnection` and media does not
+stop. In every other case (replaced, left, backend restarted, unknown number) the
+connection gets a new generation as before. The number is routing data and grants nothing:
+authorization runs first and the participant is found by the authenticated principal.
 
 Server frames: `session_state` (own view and status; joined participants only for a
 joined receiver; the waiting list only for the owner), `participant_joined`,
@@ -137,6 +144,10 @@ between joined, connected participants of one room, drops frames whose
 connected. For each pair the participant with the higher generation sends the offer,
 so whoever (re)joined later starts negotiation. Payload size and per-connection signal
 rate are bounded.
+
+The `offer` and `answer` payloads carry an optional `offer_id`, opaque to the server. The
+answer repeats the id of its offer, so the initiator ignores an answer to an offer it has
+already replaced by an ICE restart. Clients without the field keep working.
 
 Owner commands stay HTTP with CSRF: admit a guest, revoke a guest, end the call
 (revokes every active guest access), rotate with revocation, delete the room. Durable

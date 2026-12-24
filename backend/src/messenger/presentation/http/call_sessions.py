@@ -9,12 +9,12 @@ import json
 from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
-from typing import cast
+from typing import Annotated, cast
 from uuid import UUID, uuid4
 
 from dishka import Scope
 from dishka.integrations.fastapi import FromDishka, inject
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
 from messenger.application.call_rooms.authorize_entry import (
     AuthorizeCallRoomEntry,
@@ -387,7 +387,9 @@ async def room_call_session(
     settings: FromDishka[AppSettings],
     hub: FromDishka[CallRoomConnectionHub],
     coordinator: FromDishka[CallRoomSessionCoordinator],
+    resume: Annotated[int | None, Query(ge=1)] = None,
 ) -> None:
+    """``resume`` is the caller's own live generation: routing data, not a credential."""
     try:
         require_allowed_origin(websocket, settings)
     except HTTPException:
@@ -410,7 +412,7 @@ async def room_call_session(
     connection_id = uuid4()
     connection = await hub.register(connection_id)
     try:
-        await coordinator.connect(principal.entry, connection_id)
+        await coordinator.connect(principal.entry, connection_id, resume_generation=resume)
         now = monotonic()
         state = _ConnectionState(pong_seen_at=now, window_started_at=now)
         send_lock = asyncio.Lock()

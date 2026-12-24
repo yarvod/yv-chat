@@ -38,6 +38,25 @@ describe('mobile application shell', () => {
     expect(finePointer).toContain('.audio-player-queue > button:hover')
   })
 
+  it('sizes message media from the bubble, so a narrow pane never clips it', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
+
+    expect(css).toMatch(/\.message-attachments \{ display: grid; grid-template-columns: minmax\(0, 1fr\);/)
+    for (const card of ['message-file', 'message-audio']) {
+      expect(css).toMatch(new RegExp(`\\.${card} \\{[^}]*min-width: 100%; max-width: 100%;`))
+    }
+    expect(css).toContain('.settings-grid { grid-template-columns: minmax(0, 1fr); }')
+  })
+
+  it('floats prompts over the list, never over the composer', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
+    const layout = readFileSync(resolve(process.cwd(), 'app/layouts/app.vue'), 'utf8')
+
+    expect(css).toMatch(/\.push-permission-prompt \{ position: fixed; z-index: 80; left: calc\(90px/)
+    expect(css).toContain('.product-shell--conversation .push-permission-prompt { display: none; }')
+    expect(layout).toContain("route.path === '/chat' || route.path === '/rooms'")
+  })
+
   it('positions restored history instantly before revealing the timeline', () => {
     const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
     expect(css).not.toMatch(/\.message-timeline \{[^}]*scroll-behavior:\s*smooth/)

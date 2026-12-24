@@ -7,6 +7,7 @@ import AppIcon from '../components/ui/AppIcon.vue'
 import BrandMark from '../components/ui/BrandMark.vue'
 import ConnectionStatus from '../components/ui/ConnectionStatus.vue'
 import DeviceHistorySyncBanner from '../components/ui/DeviceHistorySyncBanner.vue'
+import InstallAppPrompt from '../components/ui/InstallAppPrompt.vue'
 import PushPermissionPrompt from '../components/ui/PushPermissionPrompt.vue'
 import { selectedConversationId } from '../presentation/chat/conversation-route'
 import type { AppIconName } from '../presentation/icons'
@@ -16,6 +17,7 @@ import {
   deviceCryptoIssueNeedsReconnect,
   useDeviceCryptoLifecycle,
 } from '../presentation/composables/useDeviceCryptoLifecycle'
+import { useAppInstall } from '../presentation/composables/useAppInstall'
 import { usePreferences } from '../presentation/composables/usePreferences'
 import {
   conversationAudioPlayerKey,
@@ -23,6 +25,7 @@ import {
 } from '../presentation/composables/useConversationAudioPlayer'
 
 const auth = useAuth()
+const install = useAppInstall()
 const { $frontend } = useNuxtApp()
 const audioPlayer = createConversationAudioPlayerController()
 const audioSource = audioPlayer.source
@@ -49,6 +52,9 @@ const items = computed<NavigationItem[]>(() => [
 const conversationFocused = computed(() => (
   route.path === '/chat' && selectedConversationId(route.query.conversation) !== null
 ))
+
+/** Settings offer the same as cards; other pages have no sidebar to float over. */
+const promptsVisible = computed(() => route.path === '/chat' || route.path === '/rooms')
 
 function isNavigationItemActive(to: string): boolean {
   return route.path.startsWith(to.split('?')[0] ?? to)
@@ -100,7 +106,11 @@ async function enrollReplacementDevice(password: string): Promise<void> {
   <main class="product-shell" :class="{ 'product-shell--conversation': conversationFocused }">
     <ConnectionStatus />
     <DeviceHistorySyncBanner />
-    <PushPermissionPrompt />
+    <!-- One suggestion at a time; on iOS notifications need the installed app anyway. -->
+    <template v-if="promptsVisible">
+      <InstallAppPrompt v-if="install.suggested.value" />
+      <PushPermissionPrompt v-else />
+    </template>
     <section
       v-if="deviceCrypto.state.status === 'unavailable'"
       class="device-crypto-warning"

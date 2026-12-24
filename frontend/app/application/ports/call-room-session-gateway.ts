@@ -14,10 +14,23 @@ export interface CallRoomSessionCallbacks {
 
 export interface CallRoomSessionConnection {
   sendSignal(signal: CallRoomOutgoingSignal): boolean
+  /**
+   * Report the connection closed right away if the server has been silent this long.
+   * After sleep or a network change a dead socket may look open for a minute.
+   */
+  dropIfSilent(maxSilenceMs: number): void
   leave(): void
   close(): void
 }
 
 export interface CallRoomSessionGateway {
-  connect(roomId: string, callbacks: CallRoomSessionCallbacks): CallRoomSessionConnection
+  /**
+   * `resumeGeneration` names the generation our live peer connections belong to, so
+   * the server keeps it and nobody rebuilds working media; null joins afresh.
+   */
+  connect(
+    roomId: string,
+    callbacks: CallRoomSessionCallbacks,
+    resumeGeneration: number | null,
+  ): CallRoomSessionConnection
 }

@@ -230,3 +230,23 @@ def test_oversized_or_binary_frames_close_only_the_sender() -> None:
                 with pytest.raises(WebSocketDisconnect) as closed:
                     socket.receive_json()
                 assert closed.value.code == 4400
+
+
+def test_reconnecting_socket_resumes_its_generation_only_when_it_names_it() -> None:
+    application, _, _ = build_test_application()
+    with TestClient(application, base_url=ORIGIN) as owner:
+        login(owner)
+        room_id, _ = create_room(owner)
+        path = f"/api/v1/call-sessions/rooms/{room_id}"
+        with owner.websocket_connect(path, headers=owner_socket_headers(owner)) as first:
+            you = receive(first, "session_state")["you"]
+            resumed_path = f"{path}?resume={you['generation']}"
+            with owner.websocket_connect(
+                resumed_path, headers=owner_socket_headers(owner)
+            ) as second:
+                assert receive(second, "session_state")["you"] == you
+                assert receive(first, "removed")["reason"] == "replaced"
+                with owner.websocket_connect(path, headers=owner_socket_headers(owner)) as third:
+                    rejoined = receive(third, "session_state")["you"]
+                    assert rejoined["participant_id"] == you["participant_id"]
+                    assert rejoined["generation"] > you["generation"]

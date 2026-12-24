@@ -1101,6 +1101,15 @@ describe('messenger orchestration', () => {
     expect(messengerSnapshotStore.save).toHaveBeenCalledWith(expect.objectContaining({
       ownerUserId: storageScope, syncCursor: 8,
     }))
+
+    // Someone registered since: no sync event says so, the form asks when it opens.
+    const newcomer = { userId: 'carol-id', username: 'carol', displayName: 'Carol' }
+    vi.mocked(gateway.listDirectory).mockResolvedValueOnce([newcomer])
+    await messenger.refreshDirectory()
+    expect(messenger.state.directory).toEqual([newcomer])
+    vi.mocked(gateway.listDirectory).mockRejectedValueOnce(new Error('offline'))
+    await messenger.refreshDirectory()
+    expect(messenger.state.directory).toEqual([newcomer])
   })
 
   it('restores an already opened conversation synchronously from a bounded hot window', async () => {

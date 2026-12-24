@@ -21,12 +21,23 @@ const SCREEN: MediaTrackConstraints = {
   frameRate: { ideal: 15, max: 15 },
 }
 
+function ended(track: MediaStreamTrack | null): boolean {
+  return track?.readyState === 'ended'
+}
+
+/** `muted` is the system's doing (background, phone call); our own mute is `enabled`. */
+function interrupted(track: MediaStreamTrack | null): track is MediaStreamTrack {
+  return track !== null && (track.muted === true || ended(track))
+}
+
 /** Room-only capture; independent from the direct-call media code. */
 export class BrowserRoomLocalMedia implements RoomLocalMedia {
   private current = new MediaStream()
   /** Bumped by stop(): captures that resolve afterwards are released at once. */
   private epoch = 0
   private microphone: MediaStreamTrack | null = null
+  /** The participant's choice; survives a microphone being captured again. */
+  private microphoneEnabled = true
   private camera: MediaStreamTrack | null = null
   private screen: MediaStreamTrack | null = null
   private readonly listeners = new Set<() => void>()
@@ -69,14 +80,22 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
     const epoch = this.epoch
     const stream = await this.devices.getUserMedia({ audio: MICROPHONE, video: false })
     if (this.released(epoch, stream)) return
-    this.microphone = stream.getAudioTracks()[0] ?? null
-    this.changed()
+    this.adoptMicrophone(stream)
   }
 
   setMicrophoneEnabled(enabled: boolean): void {
     if (this.microphone === null) return
+    this.microphoneEnabled = enabled
     this.microphone.enabled = enabled
     this.changed()
+  }
+
+  async restoreInterrupted(): Promise<void> {
+    try {
+      if (interrupted(this.microphone)) await this.restoreMicrophone(this.microphone)
+    } finally {
+      if (interrupted(this.camera)) await this.restoreCamera(this.camera)
+    }
   }
 
   async setCameraEnabled(enabled: boolean): Promise<void> {
@@ -90,8 +109,7 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
     const epoch = this.epoch
     const stream = await this.devices.getUserMedia({ audio: false, video: CAMERA })
     if (this.released(epoch, stream)) return
-    this.camera = stream.getVideoTracks()[0] ?? null
-    this.changed()
+    this.adoptCamera(stream)
   }
 
   async startScreenShare(): Promise<void> {
@@ -124,6 +142,8 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
     return {
       microphone: this.microphone?.enabled ?? false,
       microphoneCaptured: this.microphone !== null,
+      microphoneInterrupted: interrupted(this.microphone),
+      cameraInterrupted: interrupted(this.camera),
       camera: this.camera !== null,
       screen: this.screen !== null,
     }
@@ -138,9 +158,85 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
     this.epoch += 1
     for (const track of [this.microphone, this.camera, this.screen]) track?.stop()
     this.microphone = null
+    this.microphoneEnabled = true
     this.camera = null
     this.screen = null
     this.changed()
+  }
+
+  private adoptMicrophone(stream: MediaStream): void {
+    const track = stream.getAudioTracks()[0] ?? null
+    this.microphone?.stop()
+    this.microphone = track
+    if (track !== null) {
+      track.enabled = this.microphoneEnabled
+      this.watch(track)
+    }
+    this.changed()
+  }
+
+  private adoptCamera(stream: MediaStream): void {
+    const track = stream.getVideoTracks()[0] ?? null
+    this.camera?.stop()
+    this.camera = track
+    if (track !== null) {
+      this.watch(track)
+      track.addEventListener('ended', () => {
+        // Unplugged in front of the user: switch off rather than silently pick another
+        // camera. Ended in the background, it is captured again on return.
+        if (this.camera !== track || document.visibilityState !== 'visible') return
+        this.camera = null
+        this.changed()
+      })
+    }
+    this.changed()
+  }
+
+  private async restoreMicrophone(previous: MediaStreamTrack): Promise<void> {
+    const epoch = this.epoch
+    let stream: MediaStream
+    try {
+      stream = await this.devices.getUserMedia({ audio: MICROPHONE, video: false })
+    } catch (error) {
+      // A muted track may still come back by itself; an ended one never does.
+      if (this.microphone === previous && ended(previous)) {
+        this.microphone = null
+        this.changed()
+      }
+      throw error
+    }
+    if (this.released(epoch, stream)) return
+    this.adoptMicrophone(stream)
+  }
+
+  private async restoreCamera(previous: MediaStreamTrack): Promise<void> {
+    const epoch = this.epoch
+    let stream: MediaStream
+    try {
+      stream = await this.devices.getUserMedia({ audio: false, video: CAMERA })
+    } catch (error) {
+      if (this.camera === previous && ended(previous)) {
+        this.camera = null
+        this.changed()
+      }
+      throw error
+    }
+    if (this.released(epoch, stream)) return
+    if (this.camera !== previous) {
+      // Turned off (or on again) by the participant in the meantime.
+      for (const track of stream.getTracks()) track.stop()
+      return
+    }
+    this.adoptCamera(stream)
+  }
+
+  private watch(track: MediaStreamTrack): void {
+    const notify = (): void => {
+      if (this.microphone === track || this.camera === track) this.notify()
+    }
+    track.addEventListener('mute', notify)
+    track.addEventListener('unmute', notify)
+    track.addEventListener('ended', notify)
   }
 
   /** Stop tracks of a capture that finished after stop(); the user already left. */
@@ -156,6 +252,10 @@ export class BrowserRoomLocalMedia implements RoomLocalMedia {
     // what lets the preview tile notice camera/screen changes. It never carries
     // our own microphone, so we never hear ourselves.
     this.current = new MediaStream(video === null ? [] : [video])
+    this.notify()
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) listener()
   }
 }

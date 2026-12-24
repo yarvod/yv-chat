@@ -34,6 +34,9 @@ import type {
   CallRoomSessionFrame,
 } from '../app/domain/calls/call-room'
 
+import type { PageVisibility } from '../app/application/ports/page-visibility'
+import type { ScheduledTask, Scheduler } from '../app/application/ports/scheduler'
+
 type SignalFrame = Extract<CallRoomSessionFrame, { type: 'signal' }>
 
 function participant(id: string, generation: number, role: 'host' | 'guest' = 'guest'): CallParticipant {
@@ -53,6 +56,16 @@ class FakeSession implements RoomCallSession {
   readonly sent: CallRoomOutgoingSignal[] = []
   private stateListener: ((state: CallRoomSessionState) => void) | null = null
   private signalListener: ((signal: SignalFrame) => void) | null = null
+  private restoredListener: ((participantId: string | null) => void) | null = null
+
+  onRestored(listener: (participantId: string | null) => void): () => void {
+    this.restoredListener = listener
+    return () => { this.restoredListener = null }
+  }
+
+  restore(participantId: string | null): void {
+    this.restoredListener?.(participantId)
+  }
 
   subscribe(listener: (state: CallRoomSessionState) => void): () => void {
     this.stateListener = listener
@@ -90,6 +103,8 @@ class FakeMedia implements RoomLocalMedia {
   screen = false
   stopped = 0
   failMicrophone = false
+  microphoneInterrupted = false
+  restored = 0
   microphoneRequests = 0
   readonly primed: RoomCaptureRequest[] = []
   /** Set to hold startMicrophone, like a permission prompt nobody answered yet. */
@@ -118,6 +133,22 @@ class FakeMedia implements RoomLocalMedia {
     if (this.captured) this.microphone = enabled
   }
 
+  /** The system takes the microphone away or gives it back. */
+  interrupt(interrupted: boolean): void {
+    this.microphoneInterrupted = interrupted
+    this.listener?.()
+  }
+
+  async restoreInterrupted(): Promise<void> {
+    this.restored += 1
+    if (this.failMicrophone) {
+      this.captured = false
+      this.interrupt(false)
+      throw new Error('denied')
+    }
+    this.interrupt(false)
+  }
+
   async setCameraEnabled(enabled: boolean): Promise<void> { this.camera = enabled; this.listener?.() }
   async startScreenShare(): Promise<void> { this.screen = true; this.listener?.() }
   stopScreenShare(): void { this.screen = false; this.listener?.() }
@@ -128,7 +159,14 @@ class FakeMedia implements RoomLocalMedia {
     }
   }
   status(): RoomLocalMediaStatus {
-    return { microphone: this.microphone, microphoneCaptured: this.captured, camera: this.camera, screen: this.screen }
+    return {
+      microphone: this.microphone,
+      microphoneCaptured: this.captured,
+      microphoneInterrupted: this.microphoneInterrupted,
+      cameraInterrupted: false,
+      camera: this.camera,
+      screen: this.screen,
+    }
   }
   onTracksChanged(listener: () => void): () => void {
     this.listener = listener
@@ -148,11 +186,52 @@ class FakePeer implements RoomPeer {
   closed = false
   readonly handled: [string, string][] = []
   readonly replaced: RoomOutgoingTracks[] = []
+  recovered = 0
   constructor(readonly options: RoomPeerOptions) {}
   async start(): Promise<void> { this.started = true }
   async handleSignal(kind: string, payload: string): Promise<void> { this.handled.push([kind, payload]) }
   async replaceTracks(tracks: RoomOutgoingTracks): Promise<void> { this.replaced.push(tracks) }
+  recover(): void { this.recovered += 1 }
   close(): void { this.closed = true }
+}
+
+class ManualScheduler implements Scheduler {
+  private tasks: { delayMs: number, callback: () => void }[] = []
+
+  once(delayMs: number, callback: () => void): ScheduledTask {
+    const task = { delayMs, callback }
+    this.tasks.push(task)
+    return { cancel: () => { this.tasks = this.tasks.filter(item => item !== task) } }
+  }
+
+  repeat(): ScheduledTask {
+    return { cancel: () => undefined }
+  }
+
+  get pending(): number {
+    return this.tasks.length
+  }
+
+  runAll(): void {
+    for (const task of this.tasks.splice(0)) task.callback()
+  }
+}
+
+class FakeVisibility implements PageVisibility {
+  visible = true
+  private listener: (() => void) | null = null
+
+  isVisible(): boolean { return this.visible }
+
+  subscribe(listener: () => void): () => void {
+    this.listener = listener
+    return () => { this.listener = null }
+  }
+
+  show(): void {
+    this.visible = true
+    this.listener?.()
+  }
 }
 
 async function settle(): Promise<void> {
@@ -164,13 +243,16 @@ function harness(media = new FakeMedia(), preferences?: RoomJoinPreferences) {
   const session = new FakeSession()
   const peers: { participant: string, peer: FakePeer }[] = []
   const iceServers = vi.fn(async () => [{ urls: ['stun:stun.example'], username: null, credential: null }])
+  const clock = { now: 0, nowMilliseconds(): number { return this.now } }
+  const scheduler = new ManualScheduler()
+  const visibility = new FakeVisibility()
   const service = new RoomCallService(session, { iceServers }, media, options => {
     const peer = new FakePeer(options)
     peers.push({ participant: '', peer })
     return peer
-  })
+  }, clock, scheduler, visibility)
   service.start('room-1', preferences)
-  return { session, peers, service, media, iceServers }
+  return { session, peers, service, media, iceServers, clock, scheduler, visibility }
 }
 
 function stream(id: string): MediaStream {
@@ -205,7 +287,11 @@ describe('room peer plan', () => {
 
 describe('room signal payloads', () => {
   it('round-trips bounded descriptions and candidates and rejects malformed ones', () => {
-    expect(decodeDescription(encodeDescription('v=0'))).toBe('v=0')
+    for (const description of [{ sdp: 'v=0', offerId: null }, { sdp: 'v=0', offerId: 2 }]) {
+      expect(decodeDescription(encodeDescription(description))).toEqual(description)
+    }
+    expect(() => decodeDescription(JSON.stringify({ sdp: 'v=0', offer_id: 'x' })))
+      .toThrow(InvalidRoomSignalError)
     const candidate = { candidate: 'candidate:1 1 udp 1 1.2.3.4 9 typ host', sdpMid: '0', sdpMLineIndex: 0 }
     expect(decodeCandidate(encodeCandidate(candidate))).toEqual(candidate)
     expect(() => decodeDescription('not json')).toThrow(InvalidRoomSignalError)
@@ -455,6 +541,114 @@ describe('room call orchestration', () => {
     expect(media.camera).toBe(false)
     expect(service.state).toMatchObject({ media: 'idle', microphoneAvailable: false, cameraEnabled: false })
   })
+
+  it('keeps links over a signaling outage and renegotiates only the affected ones', async () => {
+    const { session, peers } = harness()
+    const you = participant('me', 5, 'host')
+    const others = [participant('a', 3), participant('b', 4)]
+    session.push(joined(you, others))
+    await settle()
+
+    session.push({ ...joined(you, others), connection: 'reconnecting' })
+    session.push(joined(you, others))
+    session.restore('b')
+    await settle()
+
+    expect(peers).toHaveLength(2)
+    expect(peers.map(item => [item.peer.closed, item.peer.recovered])).toEqual([[false, 0], [false, 1]])
+
+    session.restore(null)
+    expect(peers.map(item => item.peer.recovered)).toEqual([1, 2])
+  })
+
+  it('negotiates late links and restarts with relay credentials that have not expired', async () => {
+    const { session, peers, iceServers, clock } = harness()
+    const you = participant('me', 5, 'host')
+    session.push(joined(you, [participant('a', 3)]))
+    await settle()
+    session.push(joined(you, [participant('a', 3), participant('b', 8)]))
+    await settle()
+    expect(iceServers).toHaveBeenCalledOnce()
+
+    // An hour into the call the first credentials are long gone.
+    clock.now = 60 * 60_000
+    const fresh = [{ urls: ['turn:fresh.example'], username: 'u', credential: 'c' }]
+    iceServers.mockResolvedValueOnce(fresh as never)
+    expect(await peers[0]?.peer.options.refreshIceServers()).toEqual(fresh)
+    session.push(joined(you, [participant('a', 3), participant('b', 8), participant('c', 9)]))
+    await settle()
+    expect(peers.at(-1)?.peer.options.iceServers).toEqual(fresh)
+
+    // An unreachable server is no reason to stop using what we have.
+    clock.now *= 2
+    iceServers.mockRejectedValueOnce(new Error('offline'))
+    expect(await peers[0]?.peer.options.refreshIceServers()).toEqual(fresh)
+  })
+
+  it('retries the ICE configuration instead of staying without links', async () => {
+    const { session, peers, iceServers, service, scheduler } = harness()
+    iceServers.mockRejectedValueOnce(new Error('offline'))
+    session.push(joined(participant('me', 5, 'host'), [participant('a', 3)]))
+    await settle()
+    expect(peers).toHaveLength(0)
+    expect(service.state.mediaError).toBe('calls_unavailable')
+
+    scheduler.runAll()
+    await settle()
+
+    expect(peers).toHaveLength(1)
+    expect(service.state.mediaError).toBeNull()
+  })
+
+  it('captures an interrupted microphone again once the page is back', async () => {
+    const { session, service, media, scheduler, visibility } = harness()
+    session.push(joined(participant('me', 5, 'host'), []))
+    await settle()
+
+    visibility.visible = false
+    media.interrupt(true)
+    expect(service.state.microphoneInterrupted).toBe(true)
+    expect(scheduler.pending).toBe(0)
+
+    // The system gives it back by itself: nothing to do.
+    visibility.show()
+    media.interrupt(false)
+    expect(scheduler.pending).toBe(0)
+    expect(media.restored).toBe(0)
+
+    // It does not: capture it again, once per interruption.
+    visibility.visible = false
+    media.interrupt(true)
+    visibility.show()
+    scheduler.runAll()
+    await settle()
+    expect(media.restored).toBe(1)
+    expect(service.state).toMatchObject({ microphoneInterrupted: false, microphoneEnabled: true })
+  })
+
+  it('offers the microphone button when an interrupted microphone cannot be captured', async () => {
+    const { session, service, media, scheduler } = harness()
+    session.push(joined(participant('me', 5, 'host'), []))
+    await settle()
+
+    media.failMicrophone = true
+    media.interrupt(true)
+    scheduler.runAll()
+    await settle()
+
+    expect(service.state).toMatchObject({ microphoneAvailable: false, mediaError: 'microphone_denied' })
+  })
+
+  it('does not report an interruption of a microphone the participant switched off', async () => {
+    const { session, service, media } = harness()
+    session.push(joined(participant('me', 5, 'host'), []))
+    await settle()
+    await service.toggleMicrophone()
+
+    media.interrupt(true)
+
+    expect(service.state.microphoneInterrupted).toBe(false)
+  })
 })
 
 /** happy-dom's MediaStream lacks track accessors; real browsers provide them. */
@@ -472,6 +666,7 @@ function callState(overrides: Partial<RoomCallState> = {}): RoomCallState {
     mediaError: null,
     microphoneEnabled: true,
     microphoneAvailable: true,
+    microphoneInterrupted: false,
     cameraEnabled: false,
     screenSharing: false,
     remotes: [{

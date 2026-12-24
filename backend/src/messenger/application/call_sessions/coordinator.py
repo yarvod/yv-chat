@@ -131,11 +131,23 @@ class CallRoomSessionCoordinator:
         self._generation = 0
         self._lock = asyncio.Lock()
 
-    async def connect(self, entry: CallRoomEntry, connection_id: UUID) -> None:
+    async def connect(
+        self,
+        entry: CallRoomEntry,
+        connection_id: UUID,
+        *,
+        resume_generation: int | None = None,
+    ) -> None:
+        """Attach a transport; ``resume_generation`` says the same client came back.
+
+        A client that still holds its live peer connections names the generation they
+        belong to. While that seat exists the generation stays, so nobody rebuilds
+        working media over a signaling blip. Any other value joins afresh.
+        """
         now = self._clock.now()
         async with self._lock:
             out = self._sweep_locked(now)
-            out += self._connect_locked(entry, connection_id, now)
+            out += self._connect_locked(entry, connection_id, now, resume_generation)
         await self._publish(out)
 
     async def disconnect(self, connection_id: UUID) -> None:
@@ -274,6 +286,7 @@ class CallRoomSessionCoordinator:
         entry: CallRoomEntry,
         connection_id: UUID,
         now: datetime,
+        resume_generation: int | None,
     ) -> Deliveries:
         out: Deliveries = []
         room = self._rooms.get(entry.room_id)
@@ -310,7 +323,8 @@ class CallRoomSessionCoordinator:
                 )
             participant.connection_id = connection_id
             participant.disconnected_at = None
-            participant.generation = self._generation
+            if not participant.is_joined or participant.generation != resume_generation:
+                participant.generation = self._generation
             participant.display_name = entry.display_name
         self._connections[connection_id] = (room.room_id, participant.participant_id)
 

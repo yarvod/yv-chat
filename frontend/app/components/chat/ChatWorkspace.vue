@@ -18,11 +18,13 @@ import type { VoiceCallState } from '../../domain/calls/voice-call'
 import { DEFAULT_SCREEN_SHARE_QUALITY } from '../../domain/calls/voice-call'
 import type { ConversationAudioSource } from '../../presentation/composables/useConversationAudioPlayer'
 import { useConversationAudioPlayer } from '../../presentation/composables/useConversationAudioPlayer'
+import { useIncomingShare } from '../../presentation/composables/useIncomingShare'
 import {
   selectedConversationId,
   selectedMessageId,
 } from '../../presentation/chat/conversation-route'
 import ConversationSidebar from './ConversationSidebar.vue'
+import IncomingShareNotice from './IncomingShareNotice.vue'
 import MessagePanel from './MessagePanel.vue'
 import VoiceCallOverlay from './VoiceCallOverlay.vue'
 import VoiceCallMiniBar from './VoiceCallMiniBar.vue'
@@ -45,6 +47,7 @@ const calls = $frontend.createVoiceCalls(
   props.user.userId,
   props.user.deviceId,
 )
+const wakeLock = $frontend.createScreenWakeLock()
 const typing = $frontend.createTypingIndicators(realtime)
 const presence = $frontend.createPresenceIndicators()
 const typingIndicators = ref<readonly TypingIndicator[]>([])
@@ -81,6 +84,17 @@ const startupTapReady = computed(() => (
   && startupMessageId === null
   && messenger.state.phase !== 'loading'
   && messenger.state.conversations.some(item => item.conversationId === routeConversationId.value)
+))
+const incomingShare = useIncomingShare()
+/** Only a chat chosen after the share arrived may receive it, never the open one by itself. */
+const shareConversationId = ref<string | null>(null)
+const sharedContent = computed(() => (
+  incomingShare.state.value.phase === 'ready'
+  && shareConversationId.value !== null
+  && shareConversationId.value === messenger.state.activeConversationId
+  && !routeConversationPending.value
+    ? incomingShare.state.value.share
+    : null
 ))
 let unsubscribeTyping: (() => void) | null = null
 let unsubscribePresence: (() => void) | null = null
@@ -231,6 +245,7 @@ async function selectConversation(conversationId: string): Promise<void> {
   if (openingConversationId.value !== null) return
   conversationDetailsOpen.value = false
   openingConversationId.value = conversationId
+  if (incomingShare.state.value.phase === 'ready') shareConversationId.value = conversationId
   try {
     // Commit history while the outgoing list is still on screen. Native back
     // previews may capture that surface at pushState time.
@@ -258,6 +273,12 @@ async function openMessage(messageId: string): Promise<void> {
     { path: '/chat', query: { conversation: conversationId, message: messageId } },
     { replace: true },
   )
+}
+
+function openConversationDetails(): void {
+  conversationDetailsOpen.value = true
+  // The panel also offers people to add to a group.
+  void messenger.refreshDirectory()
 }
 
 async function leaveGroup(): Promise<boolean> {
@@ -300,7 +321,13 @@ async function createGroup(title: string, userIds: string[]): Promise<void> {
   }
 }
 
+function clearIncomingShare(): void {
+  shareConversationId.value = null
+  incomingShare.clear()
+}
+
 async function closeConversation(): Promise<void> {
+  shareConversationId.value = null
   await navigateTo('/chat', { replace: true })
 }
 
@@ -361,6 +388,7 @@ watch(
     if (phase === 'idle' || phase === 'ended' || phase === 'error') {
       callMinimized.value = false
     }
+    wakeLock.hold(phase === 'connecting' || phase === 'active')
   },
 )
 
@@ -369,6 +397,8 @@ watch(currentAudioSource, source => {
 })
 
 onBeforeUnmount(() => {
+  wakeLock.hold(false)
+  clearIncomingShare()
   closeAudioPlayer()
   messenger.dispose()
   typing.clear()
@@ -435,7 +465,15 @@ onBeforeUnmount(() => {
       @select="selectConversation"
       @direct="createDirect"
       @group="createGroup"
-    />
+      @refresh-directory="messenger.refreshDirectory"
+    >
+      <template v-if="incomingShare.state.value.phase !== 'none'" #notice>
+        <IncomingShareNotice
+          :share="incomingShare.state.value.phase === 'ready' ? incomingShare.state.value.share : null"
+          @dismiss="clearIncomingShare"
+        />
+      </template>
+    </ConversationSidebar>
 
     <div
       v-if="messenger.state.phase === 'loading' || routeConversationPending"
@@ -500,8 +538,10 @@ onBeforeUnmount(() => {
         :haptic="$frontend.haptics.perform.bind($frontend.haptics)"
         :active-audio-track-id="activeAudioTrackId"
         :audio-playing="audioPlaying"
+        :shared-content="sharedContent"
+        @shared-content-taken="clearIncomingShare"
         @back="closeConversation"
-        @details="conversationDetailsOpen = true"
+        @details="openConversationDetails"
         @play-audio="playTimelineAudio"
       />
       <ConversationDetailsPanel

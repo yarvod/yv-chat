@@ -107,6 +107,29 @@ export default defineNuxtConfig({
       display: 'standalone',
       orientation: 'any',
       categories: ['social', 'communication'],
+      // Handled by public/sw-share.js on the device; iOS has no share target for PWAs.
+      share_target: {
+        action: '/share-target',
+        method: 'POST',
+        enctype: 'multipart/form-data',
+        params: {
+          title: 'title',
+          text: 'text',
+          url: 'url',
+          files: [{ name: 'files', accept: ['*/*'] }],
+        },
+      },
+      shortcuts: [
+        { name: 'Чаты', url: '/chat', icons: [{ src: '/icons/icon-v3-any-192.png', sizes: '192x192', type: 'image/png' }] },
+        { name: 'Комнаты для звонков', short_name: 'Комнаты', url: '/rooms', icons: [{ src: '/icons/icon-v3-any-192.png', sizes: '192x192', type: 'image/png' }] },
+      ],
+      // Shown in the install dialog of Chrome and Edge.
+      screenshots: [
+        { src: '/screenshots/chat-wide.png', sizes: '1280x800', type: 'image/png', form_factor: 'wide', label: 'Чаты на компьютере' },
+        { src: '/screenshots/rooms-wide.png', sizes: '1280x800', type: 'image/png', form_factor: 'wide', label: 'Комнаты для звонков' },
+        { src: '/screenshots/chat-narrow.png', sizes: '780x1688', type: 'image/png', form_factor: 'narrow', label: 'Чат на телефоне' },
+        { src: '/screenshots/rooms-narrow.png', sizes: '780x1688', type: 'image/png', form_factor: 'narrow', label: 'Комнаты на телефоне' },
+      ],
       icons: [
         { src: '/icons/icon-v3-any-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
         { src: '/icons/icon-v3-any-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -115,12 +138,13 @@ export default defineNuxtConfig({
       ],
     },
     workbox: {
-      importScripts: ['/sw-push.js'],
+      importScripts: ['/sw-push.js', '/sw-share.js'],
       navigateFallback: '/',
       maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       globPatterns: ['**/*.{css,html,ico,js,png,svg,wasm,webmanifest}'],
       globIgnores: [
         'splash/**/*.png',
+        'screenshots/**/*.png',
         'icons/icon-v2-*.png',
         'crypto/v1/**/*',
         'crypto/v2/**/*',

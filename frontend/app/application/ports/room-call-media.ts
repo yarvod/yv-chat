@@ -17,6 +17,10 @@ export interface RoomLocalMediaStatus {
   microphone: boolean
   /** A microphone track exists at all; false before capture or after a denied one. */
   microphoneCaptured: boolean
+  /** The system (a call, another app, the background) or an unplug silenced the microphone. */
+  microphoneInterrupted: boolean
+  /** The camera is on but the system stopped or paused its picture. */
+  cameraInterrupted: boolean
   camera: boolean
   screen: boolean
 }
@@ -40,11 +44,16 @@ export interface RoomLocalMedia {
   startMicrophone(): Promise<void>
   setMicrophoneEnabled(enabled: boolean): void
   setCameraEnabled(enabled: boolean): Promise<void>
+  /**
+   * Capture interrupted devices again, keeping mute as it was. Rejects when the
+   * system refuses; an ended microphone is then reported as not captured.
+   */
+  restoreInterrupted(): Promise<void>
   startScreenShare(): Promise<void>
   stopScreenShare(): void
   tracks(): RoomOutgoingTracks
   status(): RoomLocalMediaStatus
-  /** Fires when outgoing tracks change, including a browser-ended screen share. */
+  /** Fires when outgoing tracks change or the system interrupts, resumes or ends one. */
   onTracksChanged(listener: () => void): () => void
   stop(): void
 }
@@ -72,6 +81,11 @@ export interface RoomPeerOptions {
   /** Only the initiator ever creates offers, so negotiation never collides. */
   initiator: boolean
   iceServers: CallRoomIceServer[]
+  /**
+   * Relay credentials expire within the hour, so every new negotiation of an old
+   * link asks for current ones. Null keeps the ones in use; never rejects.
+   */
+  refreshIceServers(): Promise<CallRoomIceServer[] | null>
   tracks: RoomOutgoingTracks
   events: RoomPeerEvents
 }
@@ -80,6 +94,8 @@ export interface RoomPeer {
   start(): Promise<void>
   handleSignal(kind: CallSignalKind, payload: string): Promise<void>
   replaceTracks(tracks: RoomOutgoingTracks): Promise<void>
+  /** Signaling is back after an outage: find a fresh network path on this link. */
+  recover(): void
   close(): void
 }
 

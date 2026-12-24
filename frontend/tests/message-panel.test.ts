@@ -33,6 +33,46 @@ const conversation = {
 }
 
 describe('message panel', () => {
+  it('puts shared content into the draft of the chosen chat once it can encrypt files', async () => {
+    const sendMessage = vi.fn()
+    const base = {
+      conversation,
+      messages: [],
+      actorUserId: 'alice-id',
+      sending: false,
+      protectionSecure: false,
+      protectionLabel: 'E2EE',
+      sendMessage,
+      deleteMessage: vi.fn(),
+      deletingMessageId: null,
+      typingActorIds: [],
+      onlineActorIds: [],
+      deliveryStates: [],
+      connectionState: 'connected' as const,
+      setTyping: vi.fn(),
+    }
+    const wrapper = mount(MessagePanel, { props: base })
+    await wrapper.get('#message-draft').setValue('черновик прошлого чата')
+
+    // The conversation and its share arrive in one update.
+    await wrapper.setProps({
+      conversation: { ...conversation, conversationId: 'conversation-2' },
+      sharedContent: {
+        text: 'подпись', truncated: false, files: [new File(['x'], 'note.pdf', { type: 'application/pdf' })],
+      },
+    })
+    expect(wrapper.find('.composer-share-waiting').exists()).toBe(true)
+    expect(wrapper.emitted('sharedContentTaken')).toBeUndefined()
+
+    await wrapper.setProps({ protectionSecure: true })
+    await flushPromises()
+    expect(wrapper.emitted('sharedContentTaken')).toHaveLength(1)
+    expect((wrapper.get('#message-draft').element as HTMLTextAreaElement).value).toBe('подпись')
+    expect(wrapper.get('.composer-attachments').text()).toContain('note.pdf')
+    // Sending stays the user's decision.
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
   it('opens conversation details when the chat identity is pressed', async () => {
     const wrapper = mount(MessagePanel, {
       props: {

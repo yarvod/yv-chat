@@ -10,6 +10,7 @@ import {
   watch,
 } from 'vue'
 
+import { MESSAGE_TEXT_LIMIT, type IncomingShare } from '../../application/messaging/incoming-share'
 import type { TimelineMessage } from '../../application/messaging/timeline-message'
 import type { MessageInteractionContext } from '../../application/messaging/text-message-content'
 import type { ImageThumbnail } from '../../application/ports/image-thumbnail'
@@ -37,6 +38,7 @@ import type {
   ParticipantDeliveryState,
 } from '../../domain/messaging/models'
 import { buildTimelineLayout } from '../../presentation/chat/timeline-layout'
+import { countLabel } from '../../presentation/plural'
 import { selectedMessageCopyText } from '../../presentation/chat/selected-message-copy'
 import { useVisibleMessageRead } from '../../presentation/composables/useVisibleMessageRead'
 import {
@@ -111,6 +113,7 @@ const props = withDefaults(defineProps<{
   haptic?: (intent: HapticIntent) => void
   activeAudioTrackId?: string | null
   audioPlaying?: boolean
+  sharedContent?: IncomingShare | null
   readEnabled?: boolean
   markVisibleRead?: (conversationId: string, sequence: number) => Promise<boolean>
 }>(), {
@@ -159,12 +162,14 @@ const props = withDefaults(defineProps<{
   activeAudioTrackId: null,
   audioPlaying: false,
   readEnabled: false,
+  sharedContent: null,
   markVisibleRead: async () => false,
 })
 const emit = defineEmits<{
   back: []
   details: []
   playAudio: [message: TimelineMessage, attachment: MessageAttachment]
+  sharedContentTaken: []
 }>()
 
 const draft = ref('')
@@ -385,7 +390,7 @@ const typingLabel = computed(() => {
   if (props.conversation?.conversationType === 'direct') return 'печатает'
   if (names.length === 1) return `${names[0]} печатает`
   if (names.length === 2) return `${names[0]} и ${names[1]} печатают`
-  return `${names.length} ${names.length < 5 ? 'участника' : 'участников'} печатают`
+  return `${countLabel(names.length, 'участник', 'участника', 'участников')} печатают`
 })
 
 const presenceLabel = computed(() => {
@@ -395,7 +400,10 @@ const presenceLabel = computed(() => {
   }
   return props.onlineActorIds.length > 0
     ? `${props.onlineActorIds.length} в сети`
-    : `${props.conversation.members.filter(member => member.leftAt === null).length} участников`
+    : countLabel(
+        props.conversation.members.filter(member => member.leftAt === null).length,
+        'участник', 'участника', 'участников',
+      )
 })
 
 const connectionLabel = computed(() => ({
@@ -1590,6 +1598,34 @@ watch(
   },
 )
 
+/** Files wait until a direct chat is ready to encrypt them. */
+const sharedContentWaiting = computed(() => (
+  (props.sharedContent?.files.length ?? 0) > 0 && !attachmentsAllowed.value
+))
+
+// After the conversation watcher above, which clears the previous chat's draft.
+watch(
+  () => [
+    props.sharedContent,
+    props.conversation?.conversationId,
+    sharedContentWaiting.value,
+    props.sending,
+  ] as const,
+  async ([shared, conversationId, waiting, sending]) => {
+    if (!shared || !conversationId || waiting || sending) return
+    if (shared.text) {
+      draft.value = [draft.value, shared.text].filter(Boolean).join('\n').slice(0, MESSAGE_TEXT_LIMIT)
+    }
+    if (addAttachments(shared.files) || shared.files.length === 0) {
+      if (shared.truncated) attachmentError.value = `Текст сокращён до ${MESSAGE_TEXT_LIMIT} символов.`
+    }
+    emit('sharedContentTaken')
+    await nextTick()
+    resizeComposer()
+  },
+  { immediate: true },
+)
+
 watch(
   () => props.targetMessageId,
   async () => {
@@ -2081,6 +2117,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+      <p v-if="sharedContentWaiting" class="composer-share-waiting" role="status">
+        Готовим защищённый чат, файлы добавятся сами…
+      </p>
       <p v-if="attachmentError" class="composer-attachment-error" role="alert">
         {{ attachmentError }}
       </p>
@@ -2176,7 +2215,7 @@ onBeforeUnmount(() => {
         id="message-draft"
         ref="composerInput"
         v-model="draft"
-        maxlength="4000"
+        :maxlength="MESSAGE_TEXT_LIMIT"
         rows="1"
         role="combobox"
         placeholder="Напишите сообщение…"

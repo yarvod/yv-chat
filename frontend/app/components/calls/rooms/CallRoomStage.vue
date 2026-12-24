@@ -71,6 +71,7 @@ const errorText = computed(() => {
   const error = props.call.mediaError
   return error === null || error === dismissedError.value ? null : roomMediaErrorText(error)
 })
+const microphoneInterrupted = computed(() => props.call.microphoneInterrupted)
 const audioBlocked = computed(() => blockedAudio.value.some(
   id => props.call.remotes.some(remote => remote.participantId === id),
 ))
@@ -109,8 +110,19 @@ function keydown(event: KeyboardEvent): void {
   }
 }
 
-onMounted(() => document.addEventListener('keydown', keydown))
-onBeforeUnmount(() => document.removeEventListener('keydown', keydown))
+/** Mobile browsers pause media elements in the background and do not always resume them. */
+function pageVisibilityChanged(): void {
+  if (document.visibilityState === 'visible') playRequest.value += 1
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', keydown)
+  document.addEventListener('visibilitychange', pageVisibilityChanged)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', keydown)
+  document.removeEventListener('visibilitychange', pageVisibilityChanged)
+})
 </script>
 
 <template>
@@ -177,6 +189,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', keydown))
           @reject="emit('reject', $event)"
           @open-panel="panelOpen = true"
         />
+        <p v-if="microphoneInterrupted" class="room-call-notice room-call-notice--error" role="alert">
+          <span>Система отключила микрофон — вас не слышно. Проверьте, не занят ли он звонком или другим приложением.</span>
+        </p>
         <p v-if="errorText" class="room-call-notice room-call-notice--error" role="alert">
           <span>{{ errorText }}</span>
           <button type="button" aria-label="Скрыть сообщение" @click="dismissedError = call.mediaError"><AppIcon name="close" /></button>

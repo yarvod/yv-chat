@@ -45,6 +45,29 @@ describe('PWA install assets', () => {
     expect(pngDimensions(path)).toEqual({ width, height })
   })
 
+  it.each([
+    ['screenshots/chat-wide.png', 1280, 800],
+    ['screenshots/rooms-wide.png', 1280, 800],
+    ['screenshots/chat-narrow.png', 780, 1688],
+    ['screenshots/rooms-narrow.png', 780, 1688],
+  ])('%s matches the size declared for the install dialog', (path, width, height) => {
+    expect(pngDimensions(path)).toEqual({ width, height })
+    const config = readFileSync(resolve(process.cwd(), 'nuxt.config.ts'), 'utf8')
+    expect(config).toContain(`{ src: '/${path}', sizes: '${width}x${height}'`)
+    expect(config).toContain("'screenshots/**/*.png'")
+  })
+
+  it('declares the share target that the service worker answers', () => {
+    const config = readFileSync(resolve(process.cwd(), 'nuxt.config.ts'), 'utf8')
+    const worker = readFileSync(resolve(process.cwd(), 'public/sw-share.js'), 'utf8')
+
+    expect(config).toContain("action: '/share-target'")
+    expect(config).toContain("method: 'POST'")
+    expect(config).toContain("enctype: 'multipart/form-data'")
+    expect(config).toContain("importScripts: ['/sw-push.js', '/sw-share.js']")
+    expect(worker).toContain('/share-target')
+  })
+
   it('keeps install identity, maskable purpose, and splash precache policy explicit', () => {
     const config = readFileSync(resolve(process.cwd(), 'nuxt.config.ts'), 'utf8')
     expect(config).toContain("id: '/'")

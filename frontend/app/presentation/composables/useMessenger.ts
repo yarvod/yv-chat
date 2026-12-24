@@ -908,6 +908,15 @@ export function useMessenger(
     }
   }
 
+  /** Registrations create no sync event, so whoever lists people asks for them. */
+  async function refreshDirectory(): Promise<void> {
+    try {
+      state.directory = await gateway.listDirectory()
+    } catch {
+      // The known people stay listed; the next opening tries again.
+    }
+  }
+
   async function load(
     preferredConversationId: string | null = null,
     targetMessageId: string | null = null,
@@ -1569,6 +1578,7 @@ export function useMessenger(
       label: conversationProtectionLabel,
     },
     load,
+    refreshDirectory,
     poll,
     selectConversation,
     createDirect,

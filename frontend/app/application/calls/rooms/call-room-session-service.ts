@@ -12,9 +12,12 @@ import type {
   CallRoomSessionGateway,
 } from '../../ports/call-room-session-gateway'
 import type { NetworkStatus } from '../../ports/network-status'
+import type { PageVisibility } from '../../ports/page-visibility'
 import type { ScheduledTask, Scheduler } from '../../ports/scheduler'
 
 export const CALL_ROOM_RECONNECT_DELAYS_MS = [500, 1_000, 2_000, 4_000, 5_000] as const
+/** The server pings every 10 s; a page back from the background trusts nothing older. */
+const RESUME_MAX_SILENCE_MS = 12_000
 
 export type CallRoomConnectionState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed'
 export type CallRoomSessionEnd = CallRemovalReason | 'unauthorized' | 'left'
@@ -43,8 +46,8 @@ const INITIAL_STATE: CallRoomSessionState = {
 }
 
 /**
- * Owns one room socket: live presence, approval status and reconnects.
- * Media and peer connections build on top of it in a later slice.
+ * Owns one room socket: live presence, approval status and reconnects. A reconnect
+ * resumes the current generation, so peer connections survive a signaling outage.
  */
 export class CallRoomSessionService {
   private connection: CallRoomSessionConnection | null = null
@@ -52,6 +55,8 @@ export class CallRoomSessionService {
   private attempt = 0
   private reconnectTask: ScheduledTask | null = null
   private unsubscribeNetwork: (() => void) | null = null
+  private unsubscribeVisibility: (() => void) | null = null
+  private readonly restoredListeners = new Set<(participantId: string | null) => void>()
   private readonly listeners = new Set<(state: CallRoomSessionState) => void>()
   private readonly signalListeners = new Set<(signal: SignalFrame) => void>()
   private current: CallRoomSessionState = INITIAL_STATE
@@ -60,6 +65,7 @@ export class CallRoomSessionService {
     private readonly gateway: CallRoomSessionGateway,
     private readonly scheduler: Scheduler,
     private readonly network: NetworkStatus | null = null,
+    private readonly visibility: PageVisibility | null = null,
   ) {}
 
   get state(): CallRoomSessionState {
@@ -77,14 +83,26 @@ export class CallRoomSessionService {
     return () => this.signalListeners.delete(listener)
   }
 
+  /**
+   * Signaling came back without a new generation: ours (null) or one participant's.
+   * Signals sent meanwhile are lost, so the kept peer connections must renegotiate.
+   */
+  onRestored(listener: (participantId: string | null) => void): () => void {
+    this.restoredListeners.add(listener)
+    return () => this.restoredListeners.delete(listener)
+  }
+
   start(roomId: string): void {
     this.stop()
     this.roomId = roomId
     this.attempt = 0
     this.update({ ...INITIAL_STATE, connection: 'connecting' })
     this.unsubscribeNetwork = this.network?.subscribe(online => {
-      if (online && this.current.connection === 'reconnecting') this.reconnectNow()
+      if (online) this.reviveConnection(0)
     }) ?? null
+    this.unsubscribeVisibility = this.visibility?.subscribe(
+      () => this.reviveConnection(RESUME_MAX_SILENCE_MS),
+    ) ?? null
     this.open()
   }
 
@@ -101,8 +119,7 @@ export class CallRoomSessionService {
   stop(): void {
     this.reconnectTask?.cancel()
     this.reconnectTask = null
-    this.unsubscribeNetwork?.()
-    this.unsubscribeNetwork = null
+    this.unsubscribe()
     this.connection?.close()
     this.connection = null
     this.roomId = null
@@ -118,9 +135,7 @@ export class CallRoomSessionService {
     const current = (): boolean => connection !== null && this.connection === connection
     connection = this.gateway.connect(roomId, {
       onOpen: () => {
-        if (!current()) return
-        this.attempt = 0
-        this.update({ ...this.current, connection: 'open' })
+        if (current()) this.update({ ...this.current, connection: 'open' })
       },
       onFrame: frame => {
         if (current()) this.apply(frame)
@@ -128,15 +143,21 @@ export class CallRoomSessionService {
       onClose: close => {
         if (current()) this.closed(close)
       },
-    })
+    }, this.current.status === 'joined' ? this.current.you?.generation ?? null : null)
     this.connection = connection
   }
 
   private apply(frame: IncomingFrame): void {
     const state = this.current
     switch (frame.type) {
-      case 'session_state':
-        // A state frame proves the socket is open even if `open` raced it.
+      case 'session_state': {
+        // Only a state frame proves the room works: an accepted socket may still be
+        // closed at once, and that must keep backing off.
+        this.attempt = 0
+        const resumed = state.status === 'joined'
+          && frame.status === 'joined'
+          && state.you?.participantId === frame.you.participantId
+          && state.you.generation === frame.you.generation
         this.update({
           ...state,
           connection: 'open',
@@ -146,8 +167,14 @@ export class CallRoomSessionService {
           waiting: frame.waiting,
           maxParticipants: frame.maxParticipants,
         })
+        if (resumed) this.restored(null)
         return
-      case 'participant_joined':
+      }
+      case 'participant_joined': {
+        const resumed = state.participants.some(
+          item => item.participantId === frame.participant.participantId
+            && item.generation === frame.participant.generation,
+        )
         this.update({
           ...state,
           participants: [
@@ -157,7 +184,9 @@ export class CallRoomSessionService {
             frame.participant,
           ],
         })
+        if (resumed) this.restored(frame.participant.participantId)
         return
+      }
       case 'participant_reconnecting':
         this.update({
           ...state,
@@ -202,8 +231,11 @@ export class CallRoomSessionService {
     })
   }
 
-  private reconnectNow(): void {
-    // An attempt that is still connecting is left alone instead of duplicated.
+  /** The network or the page is back: do not wait for a timer to notice a dead socket. */
+  private reviveConnection(maxSilenceMs: number): void {
+    if (this.current.ended !== null) return
+    // Reports a close when the socket is dead; an attempt still connecting is kept.
+    this.connection?.dropIfSilent(maxSilenceMs)
     if (this.connection !== null) return
     this.reconnectTask?.cancel()
     this.reconnectTask = null
@@ -213,12 +245,22 @@ export class CallRoomSessionService {
   private finish(ended: CallRoomSessionEnd): void {
     this.reconnectTask?.cancel()
     this.reconnectTask = null
-    this.unsubscribeNetwork?.()
-    this.unsubscribeNetwork = null
+    this.unsubscribe()
     const connection = this.connection
     this.connection = null
     connection?.close()
     this.update({ ...this.current, connection: 'closed', ended })
+  }
+
+  private unsubscribe(): void {
+    this.unsubscribeNetwork?.()
+    this.unsubscribeNetwork = null
+    this.unsubscribeVisibility?.()
+    this.unsubscribeVisibility = null
+  }
+
+  private restored(participantId: string | null): void {
+    for (const listener of this.restoredListeners) listener(participantId)
   }
 
   private update(state: CallRoomSessionState): void {

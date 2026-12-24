@@ -8,17 +8,34 @@ import type {
   RoomOutgoingTracks,
   RoomPeer,
   RoomPeerOptions,
+  RoomPeerState,
 } from '../../application/ports/room-call-media'
-import type { CallSignalKind } from '../../domain/calls/call-room'
+import type { CallRoomIceServer, CallSignalKind } from '../../domain/calls/call-room'
 
 const MAX_PENDING_CANDIDATES = 64
-const DISCONNECTED_RESTART_MS = 5_000
-const MAX_ICE_RESTARTS = 3
+/** `disconnected` often heals by itself; give it a moment before a restart. */
+const DISCONNECTED_RESTART_MS = 2_000
+/** An offer that has not connected by then was lost or found no path: offer again. */
+const NEGOTIATION_TIMEOUT_MS = 10_000
+/** How long to keep saying "reconnecting" before admitting there is no connection. */
+const LOST_AFTER_MS = 30_000
+
+function rtcIceServers(servers: readonly CallRoomIceServer[]): RTCIceServer[] {
+  return servers.map(server => ({
+    urls: server.urls,
+    ...(server.username === null ? {} : { username: server.username }),
+    ...(server.credential === null ? {} : { credential: server.credential }),
+  }))
+}
 
 /**
  * One room link. Audio and video transceivers are negotiated up front so camera,
  * screen share and mute only replace tracks. Only the initiator offers, including
  * ICE restarts, so the two sides never collide. DTLS-SRTP only: no identity binding.
+ *
+ * The link outlives network changes and signaling outages: until it is closed, the
+ * initiator repeats the offer (an ICE restart on the same connection) whenever the
+ * link is not connected. Signals are handled strictly in order.
  *
  * Because the video transceiver always exists, the remote always has a video track,
  * frameless while their camera is off. Remote audio is therefore reported in its
@@ -35,19 +52,17 @@ export class BrowserRoomPeer implements RoomPeer {
   private video: RTCRtpTransceiver | null = null
   private pendingCandidates: RTCIceCandidateInit[] = []
   private tracks: RoomOutgoingTracks
-  private restarts = 0
-  private disconnectedTimer: ReturnType<typeof setTimeout> | null = null
+  private queue: Promise<void> = Promise.resolve()
+  private offerId = 0
+  private wasConnected = false
+  private lost = false
+  private restartTimer: ReturnType<typeof setTimeout> | null = null
+  private lostTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
 
   constructor(private readonly options: RoomPeerOptions) {
     this.tracks = options.tracks
-    this.connection = new RTCPeerConnection({
-      iceServers: options.iceServers.map(server => ({
-        urls: server.urls,
-        ...(server.username === null ? {} : { username: server.username }),
-        ...(server.credential === null ? {} : { credential: server.credential }),
-      })),
-    })
+    this.connection = new RTCPeerConnection({ iceServers: rtcIceServers(options.iceServers) })
     this.connection.addEventListener('icecandidate', event => {
       if (event.candidate === null || this.closed) return
       this.send('ice', encodeCandidate({
@@ -61,40 +76,23 @@ export class BrowserRoomPeer implements RoomPeer {
   }
 
   async start(): Promise<void> {
+    this.watchForLoss()
     if (!this.options.initiator) return
-    this.audio = this.connection.addTransceiver('audio', { direction: 'sendrecv' })
-    this.video = this.connection.addTransceiver('video', { direction: 'sendrecv' })
-    await this.applyTracks()
-    await this.offer(false)
+    this.scheduleRestart(NEGOTIATION_TIMEOUT_MS)
+    await this.enqueue(async () => {
+      this.audio = this.connection.addTransceiver('audio', { direction: 'sendrecv' })
+      this.video = this.connection.addTransceiver('video', { direction: 'sendrecv' })
+      await this.applyTracks()
+      await this.offer(false)
+    })
   }
 
-  async handleSignal(kind: CallSignalKind, payload: string): Promise<void> {
-    if (this.closed) return
-    if (kind === 'ice') {
-      const candidate = decodeCandidate(payload)
-      if (this.connection.remoteDescription === null) {
-        if (this.pendingCandidates.length < MAX_PENDING_CANDIDATES) {
-          this.pendingCandidates.push(candidate)
-        }
-        return
-      }
-      await this.addCandidate(candidate)
-      return
-    }
-    const sdp = decodeDescription(payload)
-    if (kind === 'offer') {
-      if (this.options.initiator) return
-      await this.connection.setRemoteDescription({ type: 'offer', sdp })
-      this.bindRemoteTransceivers()
-      await this.applyTracks()
-      const answer = await this.connection.createAnswer()
-      await this.connection.setLocalDescription(answer)
-      this.send('answer', encodeDescription(answer.sdp ?? ''))
-    } else {
-      if (!this.options.initiator || this.connection.signalingState !== 'have-local-offer') return
-      await this.connection.setRemoteDescription({ type: 'answer', sdp })
-    }
-    await this.flushCandidates()
+  handleSignal(kind: CallSignalKind, payload: string): Promise<void> {
+    return this.enqueue(async () => {
+      if (kind === 'ice') await this.candidate(payload)
+      else if (kind === 'offer') await this.answer(payload)
+      else await this.answered(payload)
+    })
   }
 
   async replaceTracks(tracks: RoomOutgoingTracks): Promise<void> {
@@ -102,10 +100,17 @@ export class BrowserRoomPeer implements RoomPeer {
     await this.applyTracks()
   }
 
+  recover(): void {
+    // Even while still "connected": signaling usually drops because the network
+    // changed, and noticing that on the media path takes many seconds. An ICE
+    // restart keeps the current path in use until a new one works.
+    this.restart()
+  }
+
   close(): void {
     if (this.closed) return
     this.closed = true
-    this.clearDisconnectedTimer()
+    this.clearTimers()
     this.connection.close()
     this.options.events.state('closed')
   }
@@ -126,7 +131,38 @@ export class BrowserRoomPeer implements RoomPeer {
   private async offer(iceRestart: boolean): Promise<void> {
     const offer = await this.connection.createOffer({ iceRestart })
     await this.connection.setLocalDescription(offer)
-    this.send('offer', encodeDescription(offer.sdp ?? ''))
+    this.offerId += 1
+    this.send('offer', encodeDescription({ sdp: offer.sdp ?? '', offerId: this.offerId }))
+  }
+
+  private async answer(payload: string): Promise<void> {
+    if (this.options.initiator) return
+    const { sdp, offerId } = decodeDescription(payload)
+    if (this.connection.remoteDescription !== null) await this.refreshIceServers()
+    await this.connection.setRemoteDescription({ type: 'offer', sdp })
+    this.bindRemoteTransceivers()
+    await this.applyTracks()
+    const answer = await this.connection.createAnswer()
+    await this.connection.setLocalDescription(answer)
+    this.send('answer', encodeDescription({ sdp: answer.sdp ?? '', offerId }))
+    await this.flushCandidates()
+  }
+
+  private async answered(payload: string): Promise<void> {
+    if (!this.options.initiator || this.connection.signalingState !== 'have-local-offer') return
+    const { sdp, offerId } = decodeDescription(payload)
+    if (offerId !== null && offerId !== this.offerId) return
+    await this.connection.setRemoteDescription({ type: 'answer', sdp })
+    await this.flushCandidates()
+  }
+
+  private async candidate(payload: string): Promise<void> {
+    const candidate = decodeCandidate(payload)
+    if (this.connection.remoteDescription !== null) {
+      await this.addCandidate(candidate)
+    } else if (this.pendingCandidates.length < MAX_PENDING_CANDIDATES) {
+      this.pendingCandidates.push(candidate)
+    }
   }
 
   private bindRemoteTransceivers(): void {
@@ -161,40 +197,88 @@ export class BrowserRoomPeer implements RoomPeer {
     for (const candidate of candidates) await this.addCandidate(candidate)
   }
 
+  private async refreshIceServers(): Promise<void> {
+    const servers = await this.options.refreshIceServers()
+    if (servers !== null && !this.closed) {
+      this.connection.setConfiguration({ iceServers: rtcIceServers(servers) })
+    }
+  }
+
   private connectionChanged(): void {
     if (this.closed) return
     switch (this.connection.connectionState) {
       case 'connected':
-        this.restarts = 0
-        this.clearDisconnectedTimer()
-        this.options.events.state('connected')
+        this.wasConnected = true
+        this.lost = false
+        this.clearTimers()
+        this.report('connected')
         return
       case 'disconnected':
-        this.options.events.state('reconnecting')
-        this.clearDisconnectedTimer()
-        this.disconnectedTimer = setTimeout(() => this.restartIce(), DISCONNECTED_RESTART_MS)
+        this.watchForLoss()
+        this.reportWaiting()
+        this.scheduleRestart(DISCONNECTED_RESTART_MS)
         return
       case 'failed':
-        this.clearDisconnectedTimer()
-        if (!this.restartIce()) this.options.events.state('failed')
+        this.watchForLoss()
+        this.reportWaiting()
+        this.restart()
         return
       default:
-        this.options.events.state('connecting')
+        this.reportWaiting()
     }
   }
 
-  /** Renegotiate the path on the same connection; only the initiator restarts. */
-  private restartIce(): boolean {
-    if (!this.options.initiator || this.closed || this.restarts >= MAX_ICE_RESTARTS) return false
-    this.restarts += 1
-    this.options.events.state('reconnecting')
-    void this.offer(true).catch(() => this.options.events.state('failed'))
-    return true
+  /** Renegotiate the path on the same connection; only the initiator offers. */
+  private restart(): void {
+    if (!this.options.initiator || this.closed) return
+    // Repeats until `connected` clears it, however long the outage lasts.
+    this.scheduleRestart(NEGOTIATION_TIMEOUT_MS)
+    void this.enqueue(async () => {
+      await this.refreshIceServers()
+      if (!this.closed) await this.offer(true)
+    }).catch(() => undefined)
   }
 
-  private clearDisconnectedTimer(): void {
-    if (this.disconnectedTimer !== null) clearTimeout(this.disconnectedTimer)
-    this.disconnectedTimer = null
+  private scheduleRestart(delayMs: number): void {
+    if (!this.options.initiator) return
+    if (this.restartTimer !== null) clearTimeout(this.restartTimer)
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null
+      if (this.connection.connectionState !== 'connected') this.restart()
+    }, delayMs)
+  }
+
+  /** Restarts go on after this; the view only stops promising a quick recovery. */
+  private watchForLoss(): void {
+    if (this.lost) return
+    this.lostTimer ??= setTimeout(() => {
+      this.lostTimer = null
+      this.lost = true
+      this.reportWaiting()
+    }, LOST_AFTER_MS)
+  }
+
+  private reportWaiting(): void {
+    if (this.lost) this.report('failed')
+    else this.report(this.wasConnected ? 'reconnecting' : 'connecting')
+  }
+
+  private clearTimers(): void {
+    for (const timer of [this.restartTimer, this.lostTimer]) {
+      if (timer !== null) clearTimeout(timer)
+    }
+    this.restartTimer = null
+    this.lostTimer = null
+  }
+
+  private enqueue(work: () => Promise<void>): Promise<void> {
+    const run = this.queue.then(() => (this.closed ? undefined : work()))
+    this.queue = run.catch(() => undefined)
+    return run
+  }
+
+  private report(state: RoomPeerState): void {
+    if (!this.closed) this.options.events.state(state)
   }
 
   private send(kind: CallSignalKind, payload: string): void {

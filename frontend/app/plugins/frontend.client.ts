@@ -66,7 +66,11 @@ import { DeviceCryptoSession } from '../bootstrap/device-crypto-session'
 import { LoadCurrentAccount } from '../application/auth/load-current-account'
 import { Login } from '../application/auth/login'
 import { Logout } from '../application/auth/logout'
+import { BrowserAppInstaller } from '../infrastructure/browser/app-installer'
 import { BrowserClipboard } from '../infrastructure/browser/clipboard'
+import { BrowserShareSheet } from '../infrastructure/browser/share-sheet'
+import { ServiceWorkerShareSource } from '../infrastructure/pwa/service-worker-share-source'
+import { ReceiveIncomingShare } from '../application/messaging/incoming-share'
 import { BrowserClock } from '../infrastructure/browser/clock'
 import { BrowserClientIdGenerator } from '../infrastructure/browser/client-id-generator'
 import { BrowserDeviceInfo } from '../infrastructure/browser/device-info'
@@ -83,6 +87,7 @@ import { CapacitorRealtimeGateway } from '../infrastructure/capacitor/capacitor-
 import { BrowserLocation } from '../infrastructure/browser/browser-location'
 import { BrowserNetworkStatus } from '../infrastructure/browser/browser-network-status'
 import { BrowserPageVisibility } from '../infrastructure/browser/page-visibility'
+import { BrowserScreenWakeLock } from '../infrastructure/browser/screen-wake-lock'
 import { BrowserScheduler } from '../infrastructure/browser/scheduler'
 import { BrowserThemePreferences } from '../infrastructure/browser/theme-preferences'
 import { BrowserVideoNoteRecorder } from '../infrastructure/browser/video-note-recorder'
@@ -190,6 +195,7 @@ export default defineNuxtPlugin(nuxtApp => {
   const browserLocation = new BrowserLocation()
   const pageVisibility = new BrowserPageVisibility()
   const networkStatus = new BrowserNetworkStatus()
+  const appInstaller = new BrowserAppInstaller(native, clock)
   const serverHealthGateway = new HttpServerHealthGateway(apiClient)
   const pushRegistrationGateway = new HttpPushRegistrationGateway(apiClient)
   const pushAdapter = native
@@ -365,6 +371,9 @@ export default defineNuxtPlugin(nuxtApp => {
         haptics,
         themePreferences,
         clipboard: new BrowserClipboard(),
+        shareSheet: new BrowserShareSheet(),
+        appInstaller,
+        receiveIncomingShare: new ReceiveIncomingShare(new ServiceWorkerShareSource()),
         externalLinks: new BrowserExternalLinks(native, window.location.origin),
         imageThumbnail,
         audioMediaSession: new BrowserAudioMediaSession(),
@@ -419,13 +428,18 @@ export default defineNuxtPlugin(nuxtApp => {
           callRoomSessionGateway,
           scheduler,
           networkStatus,
+          pageVisibility,
         ),
         createRoomCall: (session: RoomCallSession) => new RoomCallService(
           session,
           callRoomGateway,
           new BrowserRoomLocalMedia(),
           options => new BrowserRoomPeer(options),
+          clock,
+          scheduler,
+          pageVisibility,
         ),
+        createScreenWakeLock: () => new BrowserScreenWakeLock(),
         createRealtimeSync: () => new RealtimeSyncService(realtimeGateway, scheduler),
         createVoiceCalls: (
           realtime: RealtimeSyncService,

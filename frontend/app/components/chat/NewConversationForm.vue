@@ -49,6 +49,7 @@ function submit(): void {
           {{ user.displayName }} · @{{ user.username }}
         </option>
       </select>
+      <small v-if="candidates.length === 0" class="muted">Других пользователей пока нет.</small>
     </label>
 
     <template v-else>

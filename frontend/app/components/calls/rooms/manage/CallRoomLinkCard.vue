@@ -39,6 +39,16 @@ async function copyLink(): Promise<void> {
   }
 }
 
+async function shareLink(): Promise<void> {
+  const value = link.value
+  if (value === null) return
+  try {
+    await $frontend.shareSheet.shareLink({ title: props.room.title ?? 'Комната для звонка', url: value })
+  } catch {
+    notice.value = { text: 'Не удалось открыть меню «Поделиться». Скопируйте ссылку.', error: true }
+  }
+}
+
 function selectLink(event: FocusEvent): void {
   if (event.target instanceof HTMLInputElement) event.target.select()
 }
@@ -86,6 +96,14 @@ async function rotate(): Promise<void> {
         @click="copyLink"
       >
         {{ copied ? 'Скопировано' : 'Скопировать' }}
+      </button>
+      <button
+        v-if="$frontend.shareSheet.available()"
+        class="button button--secondary button--compact"
+        type="button"
+        @click="shareLink"
+      >
+        Поделиться
       </button>
     </div>
     <p v-else class="call-room-hint">

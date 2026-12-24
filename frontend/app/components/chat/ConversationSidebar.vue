@@ -9,6 +9,7 @@ import type {
 } from '../../domain/messaging/models'
 import type { PresenceIndicator } from '../../application/messaging/presence-indicator-service'
 import type { HapticIntent } from '../../application/ports/haptics'
+import { countLabel } from '../../presentation/plural'
 import AppIcon from '../ui/AppIcon.vue'
 import NewConversationForm from './NewConversationForm.vue'
 
@@ -26,6 +27,7 @@ const emit = defineEmits<{
   select: [conversationId: string]
   direct: [userId: string]
   group: [title: string, userIds: string[]]
+  refreshDirectory: []
 }>()
 const creatingNew = ref(false)
 const query = ref('')
@@ -65,7 +67,7 @@ function conversationSummary(conversation: Conversation): string {
   }
   if (conversation.conversationType === 'group') {
     const activeMembers = conversation.members.filter(member => member.leftAt === null).length
-    return `${activeMembers} участников`
+    return countLabel(activeMembers, 'участник', 'участника', 'участников')
   }
   return 'Личный диалог'
 }
@@ -90,6 +92,7 @@ function createGroup(title: string, userIds: string[]): void {
 function openNewConversation(): void {
   props.haptic?.('selection')
   creatingNew.value = true
+  emit('refreshDirectory')
 }
 </script>
 
@@ -100,6 +103,7 @@ function openNewConversation(): void {
         <AppIcon name="add" />
       </button>
     </div>
+    <slot name="notice" />
 
     <NewConversationForm
       v-if="creatingNew"

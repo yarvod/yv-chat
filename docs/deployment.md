@@ -484,6 +484,11 @@ The manually maintained production ingress must preserve this application contra
   per-IP `limit_req` zone `yv_chat_call_room_join_per_ip` (10 requests/minute,
   burst 5) and a `4k` body limit (applied 2026-12-08). It is the public guest entry
   and must not share the general API budget.
+- `location = /share-target { return 303 /chat?share=unavailable; }` (`WP-162`, **not
+  applied yet**). The installed PWA's Service Worker answers this POST on the device; the
+  rule only drops the plaintext body if the worker is missing. Without it the request
+  reaches the frontend container, which also redirects without reading the body, but
+  Nginx may buffer the upload to disk first.
 
 Browser cookies, Service Worker, IndexedDB and E2EE device state remain origin-scoped:
 signing in on the second domain creates a separate browser session/device and does not

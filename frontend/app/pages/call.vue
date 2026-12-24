@@ -46,6 +46,7 @@ const unsubscribe = session.subscribe(next => { state.value = next })
 const roomCall = $frontend.createRoomCall(session)
 const callState = ref<RoomCallState>(roomCall.state)
 const unsubscribeCall = roomCall.subscribe(next => { callState.value = next })
+const wakeLock = $frontend.createScreenWakeLock()
 const phase = ref<Phase>('loading')
 const prejoinMode = ref<PrejoinMode>('guest')
 const roomId = ref<string | null>(null)
@@ -130,6 +131,14 @@ watch(() => [state.value.status, state.value.ended] as const, ([status, ended]) 
   if (ended !== null) forgetActiveCallRoom()
 })
 
+watch(inCall, active => wakeLock.hold(active))
+// The interruption itself usually happens while this page is out of sight.
+watch(() => callState.value.microphoneInterrupted, (interrupted, before) => {
+  if (before && !interrupted && inCall.value && callState.value.microphoneAvailable) {
+    showNotice('Микрофон снова работает. До этого вас могли не слышать.', false)
+  }
+})
+
 onMounted(async () => {
   linkSecret = $frontend.consumeCallRoomLinkFragment.execute()
   const ownerRoom = typeof route.query.room === 'string' ? route.query.room : null
@@ -160,6 +169,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   unmounted = true
+  wakeLock.hold(false)
   if (noticeTimer !== null) clearTimeout(noticeTimer)
   unsubscribeCall()
   unsubscribe()

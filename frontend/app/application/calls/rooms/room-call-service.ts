@@ -10,6 +10,9 @@ import type {
   RoomPeerFactory,
   RoomPeerState,
 } from '../../ports/room-call-media'
+import type { Clock } from '../../ports/clock'
+import type { PageVisibility } from '../../ports/page-visibility'
+import type { ScheduledTask, Scheduler } from '../../ports/scheduler'
 import type { CallRoomSessionState } from './call-room-session-service'
 import { planPeerLinks } from './room-peer-plan'
 
@@ -20,6 +23,7 @@ export interface RoomCallSession {
   readonly state: CallRoomSessionState
   subscribe(listener: (state: CallRoomSessionState) => void): () => void
   onSignal(listener: (signal: SignalFrame) => void): () => void
+  onRestored(listener: (participantId: string | null) => void): () => void
   sendSignal(signal: CallRoomOutgoingSignal): boolean
 }
 
@@ -50,6 +54,8 @@ export interface RoomCallState {
   microphoneEnabled: boolean
   /** A microphone is captured; false after a denied capture (the mic button retries). */
   microphoneAvailable: boolean
+  /** The system silenced a microphone that is switched on: nobody hears us now. */
+  microphoneInterrupted: boolean
   cameraEnabled: boolean
   screenSharing: boolean
   remotes: RoomRemoteView[]
@@ -73,6 +79,13 @@ interface Link {
 }
 
 const MAX_PENDING_SIGNALS = 64
+/** Relay credentials live at least 5 minutes on the server; never use older ones. */
+const ICE_SERVERS_MAX_AGE_MS = 4 * 60_000
+/** Negotiation waits for fresh relay credentials, but not for a stalled request. */
+const ICE_REQUEST_TIMEOUT_MS = 5_000
+const ICE_RETRY_MS = 3_000
+/** The system usually gives an interrupted microphone back within a moment. */
+const RESTORE_CAPTURE_DELAY_MS = 1_500
 
 /**
  * Whether the local participant is in a live call: joined, and the host is
@@ -93,8 +106,12 @@ export class RoomCallService {
   private readonly pending: SignalFrame[] = []
   private readonly listeners = new Set<(state: RoomCallState) => void>()
   private unsubscribers: (() => void)[] = []
-  private iceServers: CallRoomIceServer[] | null = null
-  private iceGeneration: number | null = null
+  private iceServers: { servers: CallRoomIceServer[], loadedAt: number } | null = null
+  private iceRequest: Promise<void> | null = null
+  private iceRetry: ScheduledTask | null = null
+  private restoreTask: ScheduledTask | null = null
+  /** One automatic capture per interruption, so a held microphone is not fought over. */
+  private restoreAttempted = false
   private mediaStarted = false
   private roomId: string | null = null
   /** Bumped by stop(): async media work of an earlier run must not touch this one. */
@@ -113,6 +130,7 @@ export class RoomCallService {
     mediaError: null,
     microphoneEnabled: false,
     microphoneAvailable: false,
+    microphoneInterrupted: false,
     cameraEnabled: false,
     screenSharing: false,
     remotes: [],
@@ -123,6 +141,9 @@ export class RoomCallService {
     private readonly ice: RoomIceSource,
     private readonly media: RoomLocalMedia,
     private readonly createPeer: RoomPeerFactory,
+    private readonly clock: Clock,
+    private readonly scheduler: Scheduler,
+    private readonly visibility: PageVisibility,
   ) {}
 
   get state(): RoomCallState {
@@ -160,7 +181,9 @@ export class RoomCallService {
     this.unsubscribers = [
       this.session.subscribe(state => this.schedule(state)),
       this.session.onSignal(signal => this.route(signal)),
+      this.session.onRestored(participantId => this.signalingRestored(participantId)),
       this.media.onTracksChanged(() => this.tracksChanged()),
+      this.visibility.subscribe(() => this.pageReturned()),
     ]
   }
 
@@ -173,12 +196,16 @@ export class RoomCallService {
     if (this.mediaStarted) this.media.stop()
     this.mediaStarted = false
     this.iceServers = null
-    this.iceGeneration = null
+    this.iceRequest = null
+    this.iceRetry?.cancel()
+    this.iceRetry = null
+    this.cancelRestore()
     this.emit({
       media: 'idle',
       localPreview: null,
       microphoneEnabled: false,
       microphoneAvailable: false,
+      microphoneInterrupted: false,
       cameraEnabled: false,
       screenSharing: false,
     })
@@ -244,6 +271,7 @@ export class RoomCallService {
         this.run += 1
         this.media.stop()
         this.mediaStarted = false
+        this.cancelRestore()
         this.emitMediaStatus()
       }
       return
@@ -252,22 +280,42 @@ export class RoomCallService {
       if (!roomCallReady(state)) return
       this.startMedia()
     }
-    if (this.iceGeneration !== state.you.generation) {
-      try {
-        this.iceServers = await this.ice.iceServers(roomId)
-        this.iceGeneration = state.you.generation
-      } catch {
-        if (this.iceServers === null) {
-          this.emit({ mediaError: 'calls_unavailable' })
-          return
-        }
-      }
+    const run = this.run
+    const servers = await this.currentIceServers()
+    if (this.run !== run) return
+    if (servers === null) {
+      this.emit({ mediaError: 'calls_unavailable' })
+      this.iceRetry?.cancel()
+      this.iceRetry = this.scheduler.once(ICE_RETRY_MS, () => this.schedule(this.session.state))
+      return
     }
-    if (this.roomId !== roomId) return
-    this.applyPlan(this.session.state)
+    this.clearError('calls_unavailable')
+    this.applyPlan(this.session.state, servers)
   }
 
-  private applyPlan(state: CallRoomSessionState): void {
+  /** Fresh relay credentials, the last known ones if the request fails, or null. */
+  private async currentIceServers(): Promise<CallRoomIceServer[] | null> {
+    const roomId = this.roomId
+    const known = this.iceServers
+    if (roomId === null) return null
+    if (known !== null && this.clock.nowMilliseconds() - known.loadedAt < ICE_SERVERS_MAX_AGE_MS) {
+      return known.servers
+    }
+    const run = this.run
+    this.iceRequest ??= this.ice.iceServers(roomId).then(servers => {
+      if (this.run === run) this.iceServers = { servers, loadedAt: this.clock.nowMilliseconds() }
+    }, () => undefined).finally(() => {
+      if (this.run === run) this.iceRequest = null
+    })
+    let expire = (): void => undefined
+    const expired = new Promise<void>(resolve => { expire = resolve })
+    const timeout = this.scheduler.once(ICE_REQUEST_TIMEOUT_MS, () => expire())
+    await Promise.race([this.iceRequest, expired])
+    timeout.cancel()
+    return this.run === run ? this.iceServers?.servers ?? null : null
+  }
+
+  private applyPlan(state: CallRoomSessionState, iceServers: CallRoomIceServer[]): void {
     const you = state.you
     if (you === null || state.status !== 'joined' || state.ended !== null) return
     const relevant = state.participants.filter(
@@ -283,7 +331,8 @@ export class RoomCallService {
       const link: Link = {
         peer: this.createPeer({
           initiator,
-          iceServers: this.iceServers ?? [],
+          iceServers,
+          refreshIceServers: () => this.currentIceServers(),
           tracks: this.media.tracks(),
           events: {
             signal: (kind, payload) => {
@@ -347,12 +396,51 @@ export class RoomCallService {
     }
   }
 
+  /** Links kept over a signaling outage may have lost an offer, answer or candidate. */
+  private signalingRestored(participantId: string | null): void {
+    for (const [id, link] of this.links) {
+      if (participantId === null || id === participantId) link.peer.recover()
+    }
+  }
+
   private tracksChanged(): void {
     const tracks = this.media.tracks()
     for (const link of this.links.values()) {
       void link.peer.replaceTracks(tracks).catch(() => undefined)
     }
     this.emitMediaStatus()
+    const status = this.media.status()
+    if (!status.microphoneInterrupted && !status.cameraInterrupted) this.cancelRestore()
+    // In the background a capture would only fail; pageReturned() handles it then.
+    else if (this.visibility.isVisible()) this.scheduleRestore()
+  }
+
+  private pageReturned(): void {
+    if (!this.mediaStarted) return
+    const status = this.media.status()
+    if (!status.microphoneInterrupted && !status.cameraInterrupted) return
+    this.cancelRestore()
+    this.scheduleRestore()
+  }
+
+  /** Give the system a moment to hand the devices back, then capture them again. */
+  private scheduleRestore(): void {
+    if (this.restoreAttempted || this.restoreTask !== null || !this.mediaStarted) return
+    const run = this.run
+    this.restoreTask = this.scheduler.once(RESTORE_CAPTURE_DELAY_MS, () => {
+      this.restoreTask = null
+      this.restoreAttempted = true
+      void this.media.restoreInterrupted().catch(() => {
+        if (this.run !== run || this.media.status().microphoneCaptured) return
+        this.emit({ mediaError: 'microphone_denied' })
+      })
+    })
+  }
+
+  private cancelRestore(): void {
+    this.restoreTask?.cancel()
+    this.restoreTask = null
+    this.restoreAttempted = false
   }
 
   private closeAll(): void {
@@ -431,11 +519,18 @@ export class RoomCallService {
   private emitMediaStatus(): void {
     const status = this.mediaStarted
       ? this.media.status()
-      : { microphone: false, microphoneCaptured: false, camera: false, screen: false }
+      : {
+          microphone: false,
+          microphoneCaptured: false,
+          microphoneInterrupted: false,
+          camera: false,
+          screen: false,
+        }
     this.emit({
       localPreview: this.mediaStarted ? this.media.preview() : null,
       microphoneEnabled: status.microphone,
       microphoneAvailable: status.microphoneCaptured,
+      microphoneInterrupted: status.microphone && status.microphoneInterrupted,
       cameraEnabled: status.camera,
       screenSharing: status.screen,
     })
