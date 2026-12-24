@@ -71,6 +71,9 @@ const title = computed(() => (room.value === null ? (roomTitle.value ?? 'Зво�
 const inviteLink = computed(() => (
   isHost.value && roomId.value !== null ? links.get(roomId.value) ?? null : null
 ))
+const roomsTarget = computed(() => (
+  roomId.value === null ? '/rooms' : `/rooms?room=${encodeURIComponent(roomId.value)}`
+))
 // Once media runs, stay on the stage even if the host drops out, so controls stay reachable.
 const inCall = computed(() => (
   phase.value === 'session'
@@ -293,6 +296,7 @@ function roomUpdated(updated: CallRoom): void {
         :room-title="prejoinMode === 'guest' ? null : title"
         :busy="busy"
         :message="message"
+        :rooms-target="roomsTarget"
         @submit="enter"
       />
 
@@ -311,7 +315,7 @@ function roomUpdated(updated: CallRoom): void {
         <button v-if="callRoomCanRejoin(state.ended) && roomId !== null" class="button button--primary button--block" type="button" @click="enter">
           {{ state.ended === 'replaced' ? 'Открыть звонок здесь' : 'Вернуться в звонок' }}
         </button>
-        <NuxtLink v-if="isHost" class="button button--block" to="/rooms">К комнатам</NuxtLink>
+        <NuxtLink v-if="isHost" class="button button--block" :to="roomsTarget">К комнатам</NuxtLink>
       </RoomCallCard>
 
       <RoomCallCard

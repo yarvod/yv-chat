@@ -2,6 +2,11 @@
 import { computed, ref } from 'vue'
 
 import type { DirectoryUser } from '../../domain/messaging/models'
+import AppIcon from '../ui/AppIcon.vue'
+import PeoplePicker from './PeoplePicker.vue'
+
+/** The creator takes one of the 50 group places. */
+const MAX_INVITED_MEMBERS = 49
 
 const props = defineProps<{
   users: readonly DirectoryUser[]
@@ -15,63 +20,68 @@ const emit = defineEmits<{
 }>()
 
 const mode = ref<'direct' | 'group'>('direct')
-const directUserId = ref('')
+const directUserIds = ref<string[]>([])
 const groupTitle = ref('')
-const selectedUserIds = ref<string[]>([])
+const groupUserIds = ref<string[]>([])
 const candidates = computed(() => props.users.filter(user => user.userId !== props.actorUserId))
+const groupInitial = computed(() => groupTitle.value.trim().slice(0, 1).toUpperCase())
+const canSubmit = computed(() => !props.busy && (
+  mode.value === 'direct' ? directUserIds.value.length > 0 : groupTitle.value.trim().length > 0
+))
+const submitText = computed(() => {
+  if (props.busy) return 'Создаём…'
+  if (mode.value === 'direct') return 'Открыть чат'
+  if (groupUserIds.value.length === 0) return 'Создать группу'
+  return groupTitle.value.trim() ? `Создать группу · ${groupUserIds.value.length + 1}` : 'Введите название группы'
+})
 
 function submit(): void {
-  if (mode.value === 'direct' && directUserId.value) {
-    emit('direct', directUserId.value)
+  if (!canSubmit.value) return
+  if (mode.value === 'group') {
+    emit('group', groupTitle.value.trim(), [...groupUserIds.value])
     return
   }
-  const title = groupTitle.value.trim()
-  if (mode.value === 'group' && title) emit('group', title, selectedUserIds.value)
+  const [userId] = directUserIds.value
+  if (userId) emit('direct', userId)
 }
 </script>
 
 <template>
-  <form class="new-conversation" @submit.prevent="submit">
-    <div class="segmented" aria-label="Тип диалога">
-      <button type="button" :class="{ active: mode === 'direct' }" @click="mode = 'direct'">
+  <form
+    class="new-conversation new-conversation--people"
+    @submit.prevent="submit"
+    @keydown.esc="emit('cancel')"
+  >
+    <div class="segmented" role="group" aria-label="Тип чата">
+      <button type="button" :class="{ active: mode === 'direct' }" :aria-pressed="mode === 'direct'" @click="mode = 'direct'">
         Личный
       </button>
-      <button type="button" :class="{ active: mode === 'group' }" @click="mode = 'group'">
+      <button type="button" :class="{ active: mode === 'group' }" :aria-pressed="mode === 'group'" @click="mode = 'group'">
         Группа
       </button>
     </div>
 
-    <label v-if="mode === 'direct'">
-      <span>Участник</span>
-      <select v-model="directUserId" required>
-        <option value="" disabled>Выберите участника</option>
-        <option v-for="user in candidates" :key="user.userId" :value="user.userId">
-          {{ user.displayName }} · @{{ user.username }}
-        </option>
-      </select>
-      <small v-if="candidates.length === 0" class="muted">Других пользователей пока нет.</small>
-    </label>
-
+    <PeoplePicker v-if="mode === 'direct'" v-model="directUserIds" :users="candidates" label="Собеседник" :disabled="busy" />
     <template v-else>
-      <label>
-        <span>Название группы</span>
-        <input v-model="groupTitle" required maxlength="100">
-      </label>
-      <fieldset>
-        <legend>Участники</legend>
-        <p v-if="candidates.length === 0" class="muted">Других пользователей пока нет.</p>
-        <label v-for="user in candidates" :key="user.userId" class="check-row">
-          <input v-model="selectedUserIds" type="checkbox" :value="user.userId">
-          <span>{{ user.displayName }} <small>@{{ user.username }}</small></span>
-        </label>
-      </fieldset>
+      <div class="new-group-title">
+        <span class="conversation-avatar" aria-hidden="true">
+          <template v-if="groupInitial">{{ groupInitial }}</template>
+          <AppIcon v-else name="users" />
+        </span>
+        <input v-model="groupTitle" required maxlength="100" placeholder="Название группы" aria-label="Название группы">
+      </div>
+      <PeoplePicker
+        v-model="groupUserIds"
+        multiple
+        :limit="MAX_INVITED_MEMBERS"
+        :users="candidates"
+        label="Участники"
+        :disabled="busy"
+      />
     </template>
 
-    <div class="form-actions">
-      <button class="text-button" type="button" @click="emit('cancel')">Отмена</button>
-      <button class="button button--primary button--compact" type="submit" :disabled="busy">
-        {{ busy ? 'Создаём…' : 'Создать' }}
-      </button>
-    </div>
+    <button class="button button--primary button--block" type="submit" :disabled="!canSubmit">
+      {{ submitText }}
+    </button>
   </form>
 </template>

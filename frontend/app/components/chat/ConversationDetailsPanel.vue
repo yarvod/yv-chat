@@ -10,6 +10,9 @@ import type {
 } from '../../domain/messaging/models'
 import AppIcon from '../ui/AppIcon.vue'
 import MessageAttachments from './MessageAttachments.vue'
+import PeoplePicker from './PeoplePicker.vue'
+
+const MAX_GROUP_MEMBERS = 50
 
 type DetailsTab = 'media' | 'files' | 'members'
 
@@ -54,7 +57,9 @@ const emit = defineEmits<{
 
 const title = ref(props.conversation.title ?? '')
 const activeTab = ref<DetailsTab>('media')
-const selectedUserId = ref('')
+const addingOpen = ref(false)
+const addingMembers = ref(false)
+const selectedUserIds = ref<string[]>([])
 const removeCandidateId = ref<string | null>(null)
 const leaveConfirming = ref(false)
 const downloadingAttachmentId = ref<string | null>(null)
@@ -87,7 +92,7 @@ const availableUsers = computed(() => props.directory
   .filter(user => !activeMemberIds.value.has(user.userId))
   .slice()
   .sort((left, right) => left.displayName.localeCompare(right.displayName, 'ru')))
-const atMemberLimit = computed(() => activeMembers.value.length >= 50)
+const freePlaces = computed(() => Math.max(0, MAX_GROUP_MEMBERS - activeMembers.value.length))
 const media = computed(() => props.mediaItems.filter(item => item.attachment.kind !== 'file'))
 const files = computed(() => props.mediaItems.filter(item => item.attachment.kind === 'file'))
 const visibleItems = computed(() => activeTab.value === 'files' ? files.value : media.value)
@@ -187,9 +192,24 @@ async function submitTitle(): Promise<void> {
   await props.renameGroup(normalized)
 }
 
-async function submitMember(): Promise<void> {
-  if (!selectedUserId.value || atMemberLimit.value) return
-  if (await props.addMember(selectedUserId.value)) selectedUserId.value = ''
+function closeAdding(): void {
+  addingOpen.value = false
+  selectedUserIds.value = []
+}
+
+/** One group change per person; after a failure the people not added stay selected. */
+async function submitMembers(): Promise<void> {
+  if (addingMembers.value || selectedUserIds.value.length === 0) return
+  addingMembers.value = true
+  try {
+    for (const userId of [...selectedUserIds.value]) {
+      if (!await props.addMember(userId)) return
+      selectedUserIds.value = selectedUserIds.value.filter(item => item !== userId)
+    }
+    closeAdding()
+  } finally {
+    addingMembers.value = false
+  }
 }
 
 async function confirmRemove(userId: string): Promise<void> {
@@ -329,20 +349,41 @@ async function leave(): Promise<void> {
           <section class="group-members-section" aria-labelledby="group-members-title">
             <div class="group-section-heading">
               <h3 id="group-members-title">Участники</h3>
-              <span>{{ activeMembers.length }}/50</span>
+              <span>{{ activeMembers.length }}/{{ MAX_GROUP_MEMBERS }}</span>
             </div>
 
-            <form v-if="canManage && availableUsers.length > 0" class="group-add-member" @submit.prevent="submitMember">
-              <label class="sr-only" for="group-add-user">Добавить участника</label>
-              <select id="group-add-user" v-model="selectedUserId" :disabled="busy || atMemberLimit">
-                <option value="">Добавить человека…</option>
-                <option v-for="user in availableUsers" :key="user.userId" :value="user.userId">
-                  {{ user.displayName }} · @{{ user.username }}
-                </option>
-              </select>
-              <button type="submit" :disabled="busy || atMemberLimit || !selectedUserId">Добавить</button>
+            <form v-if="canManage && addingOpen" class="group-add-member" @submit.prevent="submitMembers">
+              <PeoplePicker
+                v-model="selectedUserIds"
+                multiple
+                :limit="freePlaces"
+                :users="availableUsers"
+                label="Кого добавить"
+                :disabled="busy || addingMembers"
+              />
+              <div class="form-actions">
+                <button class="text-button" type="button" :disabled="addingMembers" @click="closeAdding">Отмена</button>
+                <button
+                  class="button button--primary button--compact"
+                  type="submit"
+                  :disabled="busy || addingMembers || selectedUserIds.length === 0"
+                >
+                  {{ addingMembers ? 'Добавляем…' : selectedUserIds.length > 0 ? `Добавить · ${selectedUserIds.length}` : 'Добавить' }}
+                </button>
+              </div>
             </form>
-            <p v-else-if="canManage && atMemberLimit" class="group-limit-note">Достигнут лимит в 50 участников.</p>
+            <p v-else-if="canManage && freePlaces === 0" class="group-limit-note">
+              Достигнут лимит в {{ MAX_GROUP_MEMBERS }} участников.
+            </p>
+            <button
+              v-else-if="canManage && availableUsers.length > 0"
+              class="group-add-open"
+              type="button"
+              :disabled="busy"
+              @click="addingOpen = true"
+            >
+              <span aria-hidden="true"><AppIcon name="add" /></span> Добавить участников
+            </button>
 
             <ul class="group-member-list">
               <li v-for="member in activeMembers" :key="member.userId">

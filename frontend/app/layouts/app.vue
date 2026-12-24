@@ -19,6 +19,7 @@ import {
 } from '../presentation/composables/useDeviceCryptoLifecycle'
 import { useAppInstall } from '../presentation/composables/useAppInstall'
 import { usePreferences } from '../presentation/composables/usePreferences'
+import { useSectionTargets } from '../presentation/composables/useSectionTargets'
 import {
   conversationAudioPlayerKey,
   createConversationAudioPlayerController,
@@ -37,15 +38,15 @@ const reenrollmentBusy = ref(false)
 const reenrollmentMessage = ref<string | null>(null)
 usePreferences()
 const route = useRoute()
-const lastChatTarget = ref('/chat')
+const sectionTargets = useSectionTargets()
 interface NavigationItem {
   to: string
   label: string
   icon: AppIconName
 }
 const items = computed<NavigationItem[]>(() => [
-  { to: lastChatTarget.value, label: 'Чаты', icon: 'chat' },
-  { to: '/rooms', label: 'Комнаты', icon: 'phone' },
+  { to: sectionTargets.chat.value, label: 'Чаты', icon: 'chat' },
+  { to: sectionTargets.rooms.value, label: 'Комнаты', icon: 'phone' },
   { to: '/settings', label: 'Настройки', icon: 'settings' },
   ...(auth.user.value?.isAdmin ? [{ to: '/admin/users', label: 'Люди', icon: 'users' as const }] : []),
 ])
@@ -61,10 +62,8 @@ function isNavigationItemActive(to: string): boolean {
 }
 
 watch(
-  () => route.fullPath,
-  (fullPath) => {
-    if (route.path === '/chat') lastChatTarget.value = fullPath
-  },
+  [() => route.fullPath, () => auth.user.value?.userId ?? null] as const,
+  ([fullPath, userId]) => sectionTargets.remember(userId, { path: route.path, fullPath }),
   { immediate: true },
 )
 

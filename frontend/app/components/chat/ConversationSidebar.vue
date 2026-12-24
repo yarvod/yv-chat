@@ -80,7 +80,12 @@ function updatedTime(conversation: Conversation): string {
 }
 
 function createDirect(userId: string): void {
-  emit('direct', userId)
+  const existing = props.conversations.find(conversation => (
+    conversation.conversationType === 'direct'
+    && conversation.members.some(member => member.userId === userId)
+  ))
+  if (existing) emit('select', existing.conversationId)
+  else emit('direct', userId)
   creatingNew.value = false
 }
 
@@ -89,18 +94,25 @@ function createGroup(title: string, userIds: string[]): void {
   creatingNew.value = false
 }
 
-function openNewConversation(): void {
+function toggleNewConversation(): void {
   props.haptic?.('selection')
-  creatingNew.value = true
-  emit('refreshDirectory')
+  creatingNew.value = !creatingNew.value
+  if (creatingNew.value) emit('refreshDirectory')
 }
 </script>
 
 <template>
   <aside class="sidebar">
     <div class="sidebar-actions">
-      <button class="new-chat-button" type="button" aria-label="Новый диалог" @click="openNewConversation">
-        <AppIcon name="add" />
+      <h2 v-if="creatingNew" class="sidebar-title">Новый чат</h2>
+      <button
+        class="new-chat-button"
+        type="button"
+        :aria-label="creatingNew ? 'Закрыть создание чата' : 'Новый диалог'"
+        :aria-expanded="creatingNew"
+        @click="toggleNewConversation"
+      >
+        <AppIcon :name="creatingNew ? 'close' : 'add'" />
       </button>
     </div>
     <slot name="notice" />

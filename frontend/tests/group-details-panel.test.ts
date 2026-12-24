@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 
 import ConversationDetailsPanel from '../app/components/chat/ConversationDetailsPanel.vue'
@@ -51,9 +51,14 @@ describe('group details panel', () => {
     await wrapper.get('.group-title-form').trigger('submit')
     expect(wrapper.props('renameGroup')).toHaveBeenCalledWith('Renamed team')
 
-    await wrapper.get('#group-add-user').setValue('new-id')
+    await wrapper.get('.group-add-open').trigger('click')
+    const options = wrapper.findAll('.people-option')
+    expect(options.map(option => option.text())).toEqual(['NNew person@new'])
+    await wrapper.get('input[value="new-id"]').setValue(true)
     await wrapper.get('.group-add-member').trigger('submit')
+    await flushPromises()
     expect(wrapper.props('addMember')).toHaveBeenCalledWith('new-id')
+    expect(wrapper.find('.group-add-member').exists()).toBe(false)
 
     await wrapper.get('.group-member-actions > button').trigger('click')
     expect(wrapper.text()).toContain('Удалить')
@@ -61,11 +66,31 @@ describe('group details panel', () => {
     expect(wrapper.props('removeMember')).toHaveBeenCalledWith('member-id')
   })
 
+  it('adds several people in turn and keeps the ones that failed selected', async () => {
+    const wrapper = mountPanel()
+    const addMember = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
+    await wrapper.setProps({
+      addMember,
+      directory: ['a', 'b', 'c'].map(id => ({ userId: id, username: id, displayName: `Person ${id}` })),
+    })
+    await wrapper.get('.conversation-details-tabs button:last-child').trigger('click')
+    await wrapper.get('.group-add-open').trigger('click')
+    for (const id of ['a', 'b', 'c']) await wrapper.get(`input[value="${id}"]`).setValue(true)
+    expect(wrapper.get('.group-add-member [type="submit"]').text()).toBe('Добавить · 3')
+
+    await wrapper.get('.group-add-member').trigger('submit')
+    await flushPromises()
+
+    expect(addMember.mock.calls).toEqual([['a'], ['b']])
+    expect(wrapper.findAll('.people-chip').map(chip => chip.attributes('aria-label')))
+      .toEqual(['Убрать: Person b', 'Убрать: Person c'])
+  })
+
   it('does not render manager controls for an ordinary member', async () => {
     const wrapper = mountPanel('member-id')
     await wrapper.get('.conversation-details-tabs button:last-child').trigger('click')
     expect(wrapper.find('.group-title-form').exists()).toBe(false)
-    expect(wrapper.find('.group-add-member').exists()).toBe(false)
+    expect(wrapper.find('.group-add-open').exists()).toBe(false)
     expect(wrapper.find('.group-member-actions').exists()).toBe(false)
     expect(wrapper.get('.group-leave-button').text()).toContain('Покинуть')
   })

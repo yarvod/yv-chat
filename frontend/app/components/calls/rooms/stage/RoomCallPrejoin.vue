@@ -15,6 +15,8 @@ const props = defineProps<{
   roomTitle: string | null
   busy: boolean
   message: string | null
+  /** The host's way back: the room this call belongs to. */
+  roomsTarget: string
 }>()
 const name = defineModel<string>('name', { required: true })
 const microphone = defineModel<boolean>('microphone', { required: true })
@@ -93,7 +95,7 @@ function submit(): void {
       <button class="button button--primary button--block" type="submit" :disabled="!canSubmit">
         <AppIcon name="phone" /> {{ submitText }}
       </button>
-      <NuxtLink v-if="mode === 'host'" class="text-button room-call-prejoin__back" to="/rooms">
+      <NuxtLink v-if="mode === 'host'" class="text-button room-call-prejoin__back" :to="roomsTarget">
         <AppIcon name="back" /> К комнатам
       </NuxtLink>
       <p v-if="message" class="room-call-prejoin__message" role="alert">{{ message }}</p>

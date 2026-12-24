@@ -48,6 +48,14 @@ describe('mobile application shell', () => {
     expect(css).toContain('.settings-grid { grid-template-columns: minmax(0, 1fr); }')
   })
 
+  it('gives the new chat form the whole pane on phones, with only people scrolling', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
+
+    // The mobile block turns .new-conversation into a floating card further down the file.
+    expect(css).toMatch(/\.new-conversation\.new-conversation--people \{ position: static; display: flex; min-height: 0; flex: 1;/)
+    expect(css).toMatch(/\.people-picker__list \{[^}]*min-height: 0;[^}]*overflow-y: auto;/)
+  })
+
   it('floats prompts over the list, never over the composer', () => {
     const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
     const layout = readFileSync(resolve(process.cwd(), 'app/layouts/app.vue'), 'utf8')
@@ -183,9 +191,9 @@ describe('mobile application shell', () => {
   it('returns from settings to the exact conversation route instead of bare chat', () => {
     const layout = readFileSync(resolve(process.cwd(), 'app/layouts/app.vue'), 'utf8')
 
-    expect(layout).toContain("const lastChatTarget = ref('/chat')")
-    expect(layout).toContain("if (route.path === '/chat') lastChatTarget.value = fullPath")
-    expect(layout).toContain("{ to: lastChatTarget.value, label: 'Чаты', icon: 'chat' }")
+    expect(layout).toContain('sectionTargets.remember(userId, { path: route.path, fullPath })')
+    expect(layout).toContain("{ to: sectionTargets.chat.value, label: 'Чаты', icon: 'chat' }")
+    expect(layout).toContain("{ to: sectionTargets.rooms.value, label: 'Комнаты', icon: 'phone' }")
   })
 
   it('commits conversation history before changing the visible pane and keeps hover mouse-only', () => {

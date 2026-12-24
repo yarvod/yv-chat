@@ -3,6 +3,7 @@ export type AppIconName =
   | 'attachment'
   | 'back'
   | 'chat'
+  | 'check'
   | 'close'
   | 'collapse'
   | 'bluetooth'

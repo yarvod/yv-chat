@@ -11,30 +11,37 @@ definePageMeta({ layout: 'app', middleware: 'auth' })
 const { $frontend } = useNuxtApp()
 const route = useRoute()
 const rooms = ref<CallRoom[]>([])
-const selectedId = ref<string | null>(null)
-// Same shape as the messenger: on narrow screens the list and the room panel share
-// one pane; the panel opens only after an explicit choice (tap, new room or `?room=`).
-const detailOpen = ref(false)
+// Same shape as the messenger: the open room lives in the route (`?room=`), so leaving
+// the section, reloading and the system back gesture keep it. On narrow screens the list
+// and the room panel share one pane; without `?room=` that pane is the list.
+const requestedId = computed(() => requestedRoomId(route.query.room))
+const selectedId = ref<string | null>(requestedId.value)
 const loading = ref(true)
 const message = ref<string | null>(null)
 const selected = computed(() => rooms.value.find(room => room.roomId === selectedId.value) ?? null)
 const activeRoomId = ref<string | null>(null)
 const mobilePane = computed<'list' | 'conversation'>(() => (
-  detailOpen.value && selected.value !== null ? 'conversation' : 'list'
+  requestedId.value !== null && (loading.value || selected.value !== null) ? 'conversation' : 'list'
 ))
 
 function requestedRoomId(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-function openRequestedRoom(roomId: string | null): void {
+async function showList(): Promise<void> {
+  await navigateTo('/rooms', { replace: true })
+}
+
+async function openRequestedRoom(): Promise<void> {
+  const roomId = requestedId.value
   if (roomId === null) return
   if (rooms.value.some(room => room.roomId === roomId)) {
     selectedId.value = roomId
-    detailOpen.value = true
-  } else {
-    message.value = 'Комната из ссылки не найдена. Возможно, её удалили.'
+    return
   }
+  selectedId.value = null
+  message.value = 'Эта комната больше не доступна. Возможно, её удалили.'
+  await showList()
 }
 
 async function load(): Promise<void> {
@@ -42,7 +49,7 @@ async function load(): Promise<void> {
   message.value = null
   try {
     rooms.value = await $frontend.listCallRooms.execute()
-    openRequestedRoom(requestedRoomId(route.query.room))
+    await openRequestedRoom()
     selectedId.value ??= rooms.value[0]?.roomId ?? null
   } catch {
     message.value = 'Не удалось загрузить комнаты.'
@@ -51,28 +58,33 @@ async function load(): Promise<void> {
   }
 }
 
-function select(roomId: string): void {
+async function select(roomId: string): Promise<void> {
+  message.value = null
   selectedId.value = roomId
-  detailOpen.value = true
+  await navigateTo(
+    { path: '/rooms', query: { room: roomId } },
+    { replace: requestedId.value !== null },
+  )
 }
 
-function created(room: CallRoom): void {
+async function created(room: CallRoom): Promise<void> {
   rooms.value = [room, ...rooms.value]
-  select(room.roomId)
+  await select(room.roomId)
 }
 
 function updated(room: CallRoom): void {
   rooms.value = rooms.value.map(item => (item.roomId === room.roomId ? room : item))
 }
 
-function deleted(roomId: string): void {
+async function deleted(roomId: string): Promise<void> {
+  // Leave the deleted room first, so no other room flashes in the open pane.
+  await showList()
   rooms.value = rooms.value.filter(item => item.roomId !== roomId)
   selectedId.value = rooms.value[0]?.roomId ?? null
-  detailOpen.value = false
 }
 
-watch(() => route.query.room, value => {
-  if (!loading.value) openRequestedRoom(requestedRoomId(value))
+watch(requestedId, () => {
+  if (!loading.value) void openRequestedRoom()
 })
 
 onMounted(() => {
@@ -99,7 +111,7 @@ onMounted(() => {
         :room="selected"
         @updated="updated"
         @deleted="deleted"
-        @back="detailOpen = false"
+        @back="showList"
       />
       <div v-else-if="loading" class="conversation-placeholder" aria-live="polite">
         <span class="loading-orbit" aria-hidden="true" />
