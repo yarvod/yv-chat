@@ -11,7 +11,19 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — WP-162 steadier room calls, share target and install prompt
+## Latest rollout — WP-163 remembered call room and people picker
+
+- Deployed on 2026-12-25 from `25896a68b8528ae778d1a06fe5c6f0a2dd277bbc` (frontend
+  only: the open room lives in `/rooms?room=`, people picker for new chats, groups and
+  added members, `BUG-177`, `BUG-178`).
+  [Production workflow 51685605549](https://github.com/yarvod/yv-chat/actions/runs/51685605549)
+  passed verification, both image builds and rollout; CI `51685605440` passed.
+  No migration, Nginx or coturn change; neighboring container IDs are unchanged.
+- Production probes on both origins: health, `/chat`, `/rooms`, `/call`, `/login`,
+  manifest and `sw.js` 200; anonymous room list 401; unauthenticated realtime upgrade
+  403; `/share-target` 303; the served CSS has the people picker styles.
+
+## Prior rollout — WP-162 steadier room calls, share target and install prompt
 
 - Deployed on 2026-12-25 from `962b6afba886ee23f1b03a1e035961f818512b51` (room call
   resume without rebuilding media, microphone recovery, Web Share Target, install
