@@ -11,7 +11,20 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — v1.1.0: Android look and feel, chat loading, field focus
+## Latest rollout — v1.1.1: date labels, jump button, reply swipe on files
+
+- Deployed on 2026-12-25 from `6450eebbd08eaf63ed38eb046c5d8f6ca96884f1` (frontend only:
+  `WP-166`, `BUG-186`–`BUG-188`).
+  [Production workflow 51698860713](https://github.com/yarvod/yv-chat/actions/runs/51698860713)
+  passed verification, both image builds and rollout; CI `51698860676` passed.
+  No migration, Nginx or coturn change; neighboring container IDs are unchanged.
+- [Android `v1.1.1`](https://github.com/yarvod/yv-chat/releases/tag/v1.1.1) (versionCode 5)
+  published by workflow `51698860581`: package, version and v2 signature verified there; the
+  signer certificate is the same as in `v1.1.0`. Not yet installed on a physical device.
+- Production probes on both origins: `/chat`, `/rooms`, `/login`, `/call`, manifest and
+  `sw.js` 200; anonymous conversation list 401; the served CSS has the day sections.
+
+## Prior rollout — v1.1.0: Android look and feel, chat loading, field focus
 
 - Deployed on 2026-12-25 from `8121ded735f49b12ea20c5d1d9daa1486d1e2522` (frontend only:
   `WP-164` and `WP-165`, `BUG-179`–`BUG-185`).
@@ -24,7 +37,7 @@ crypto assets still return HTTP 200 but device provisioning stops before the
 - Production probes on both origins: `/chat`, `/rooms`, `/login`, `/call`, manifest and
   `sw.js` 200; anonymous conversation list 401; the served CSS has the new loading styles.
 
-## Prior rollout — WP-163 remembered call room and people picker
+## Earlier rollout — WP-163 remembered call room and people picker
 
 - Deployed on 2026-12-25 from `25896a68b8528ae778d1a06fe5c6f0a2dd277bbc` (frontend
   only: the open room lives in `/rooms?room=`, people picker for new chats, groups and
