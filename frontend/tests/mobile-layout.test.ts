@@ -80,6 +80,17 @@ describe('mobile application shell', () => {
     expect(css).not.toMatch(/\.timeline-day span \{[^}]*box-shadow: 0 4px 14px/)
   })
 
+  it('keeps the jump button and notices above a composer of any height', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
+
+    for (const name of ['scroll-to-latest', 'message-action-toast']) {
+      const rules = css.match(new RegExp(`\\.${name} \\{[^}]*\\}`, 'g')) ?? []
+      // Both lines are needed: an open end would reach down over the composer.
+      expect(rules[0]).toMatch(/grid-row: 3 \/ 4;[^}]*bottom: 12px;/)
+      expect(rules.slice(1).join('')).not.toContain('bottom')
+    }
+  })
+
   it('pins navigation to the visual viewport and reserves its safe-area slot', () => {
     const cssPath = resolve(process.cwd(), 'app/assets/main.css')
     const css = readFileSync(cssPath, 'utf8')

@@ -37,10 +37,12 @@ describe('timeline presentation layout', () => {
       message('m5', 'bob', '2026-08-12T09:00:00Z'),
     ], 'group', 'alice')
 
-    expect(layout.map(item => item.kind)).toEqual([
-      'day', 'message', 'message', 'message', 'message', 'day', 'message',
+    // A label lives inside its own day, so the next day pushes it away.
+    expect(layout.map(day => [day.label, day.messages.map(item => item.key)])).toEqual([
+      [expect.stringContaining('11 августа'), ['m1', 'm2', 'm3', 'm4']],
+      [expect.stringContaining('12 августа'), ['m5']],
     ])
-    const messages = layout.filter(item => item.kind === 'message')
+    const messages = layout.flatMap(day => day.messages)
     expect(messages.map(item => item.joinedToPrevious)).toEqual([
       false, true, false, false, false,
     ])
@@ -54,7 +56,17 @@ describe('timeline presentation layout', () => {
       message('m1', 'bob', '2026-08-11T12:00:00Z'),
     ], 'direct', 'alice')
 
-    const item = layout.find(entry => entry.kind === 'message')
-    expect(item?.kind === 'message' && item.showSender).toBe(false)
+    expect(layout[0]?.messages[0]?.showSender).toBe(false)
+  })
+
+  it('keeps day keys unique when a corrected clock repeats a day', () => {
+    const layout = buildTimelineLayout([
+      message('m1', 'bob', '2026-08-11T12:00:00Z'),
+      message('m2', 'bob', '2026-08-12T12:00:00Z'),
+      message('m3', 'bob', '2026-08-11T12:05:00Z'),
+    ], 'direct', 'alice')
+
+    expect(layout.map(day => day.messages.length)).toEqual([1, 1, 1])
+    expect(new Set(layout.map(day => day.key)).size).toBe(3)
   })
 })

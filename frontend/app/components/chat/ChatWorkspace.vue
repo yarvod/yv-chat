@@ -77,6 +77,8 @@ const routeConversationPending = computed(() => (
 const sidebarActiveConversationId = computed(() => (
   routeConversationPending.value ? routeConversationId.value : messenger.state.activeConversationId
 ))
+const activeUnreadCount = computed(() => messenger.state.readStates
+  .find(item => item.conversationId === messenger.activeConversation.value?.conversationId)?.unreadCount ?? 0)
 // A tap made after hydration opens without waiting for the whole startup load.
 // Unknown conversations keep the post-load redirect decision, and a startup that
 // targets a message keeps that target until the load settles.
@@ -538,6 +540,7 @@ onBeforeUnmount(() => {
         :save-viewport="messenger.rememberViewport"
         :read-enabled="route.path === '/chat' && !conversationDetailsOpen && (callState.phase === 'idle' || callState.phase === 'ended' || callMinimized)"
         :mark-visible-read="messenger.markVisibleRead"
+        :unread-count="activeUnreadCount"
         :video-note-recorder="$frontend.videoNoteRecorder"
         :start-call="startCall"
         :haptic="$frontend.haptics.perform.bind($frontend.haptics)"

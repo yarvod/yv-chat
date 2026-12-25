@@ -367,6 +367,7 @@ input[type="checkbox"]:focus, input[type="radio"]:focus { box-shadow: none; }
 .message-timeline--restoring .message-bubble { animation: none; }
 .load-older { align-self: center; min-height: 40px; margin: 2px 0 12px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; color: var(--primary); background: var(--surface-solid); font-size: .76rem; font-weight: 750; }
 .load-older:disabled { cursor: wait; opacity: .65; }
+.timeline-section { display: flex; flex: 0 0 auto; flex-direction: column; gap: 3px; }
 .timeline-day { position: sticky; z-index: 1; top: 8px; display: grid; place-items: center; margin: 8px 0 12px; pointer-events: none; }
 .timeline-day span { padding: 6px 11px; border: 1px solid color-mix(in srgb, var(--border) 78%, transparent); border-radius: 999px; color: var(--text-soft); background: color-mix(in srgb, var(--surface-solid) 92%, transparent); box-shadow: 0 2px 6px rgb(0 0 0 / 5%); font-size: .7rem; font-weight: 700; backdrop-filter: blur(7px); }
 .empty-timeline { margin: auto; color: var(--muted); text-align: center; }
@@ -475,9 +476,10 @@ input[type="checkbox"]:focus, input[type="radio"]:focus { box-shadow: none; }
 .message-confirm-dialog button:hover { background: var(--surface-hover); }
 .message-confirm-dialog button.danger { color: var(--surface-solid); background: var(--danger); }
 .message-confirm-dialog button:disabled { cursor: wait; opacity: .58; }
-.message-action-toast { position: absolute; z-index: 125; right: 50%; bottom: 82px; margin: 0; padding: 9px 14px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--surface-solid) 96%, transparent); box-shadow: 0 10px 32px rgb(0 0 0 / 22%); font-size: .76rem; font-weight: 750; translate: 50% 0; backdrop-filter: blur(18px); }
-.scroll-to-latest { position: absolute; z-index: 4; right: clamp(16px, 4vw, 48px); bottom: 82px; display: flex; min-height: 40px; align-items: center; gap: 6px; padding: 0 13px; border: 1px solid var(--border); border-radius: 999px; color: var(--primary); background: var(--surface-solid); box-shadow: 0 8px 28px rgb(0 0 0 / 20%); font-size: .75rem; font-weight: 750; }
-.scroll-to-latest .app-icon { width: 15px; height: 15px; transform: rotate(-90deg); }
+.message-action-toast { position: absolute; z-index: 125; grid-row: 3 / 4; right: 50%; bottom: 12px; margin: 0; padding: 9px 14px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--surface-solid) 96%, transparent); box-shadow: 0 10px 32px rgb(0 0 0 / 22%); font-size: .76rem; font-weight: 750; translate: 50% 0; backdrop-filter: blur(18px); }
+.scroll-to-latest { position: absolute; z-index: 4; grid-row: 3 / 4; right: clamp(16px, 4vw, 48px); bottom: 12px; display: grid; width: 40px; height: 40px; place-items: center; padding: 0; border: 1px solid var(--border); border-radius: 50%; color: var(--primary); background: var(--surface-solid); box-shadow: 0 4px 14px rgb(0 0 0 / 14%); }
+.scroll-to-latest .app-icon { width: 18px; height: 18px; transform: rotate(-90deg); }
+.scroll-to-latest__count { position: absolute; top: -7px; right: -4px; display: grid; min-width: 20px; height: 20px; padding: 0 5px; place-items: center; border-radius: 999px; color: var(--primary-ink); background: var(--primary); font-size: .68rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .composer { position: relative; grid-row: 4; display: grid; grid-template-columns: 42px minmax(0, 1fr) 46px; align-items: end; gap: 7px; padding: 10px clamp(12px, 4vw, 44px) max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); backdrop-filter: blur(18px); }
 .composer textarea::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer textarea { min-height: 46px; height: 46px; max-height: 128px; padding: 12px 15px; resize: none; border-radius: 22px; line-height: 1.35; }
@@ -1099,8 +1101,7 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
   .composer { padding: 8px 8px max(8px, env(safe-area-inset-bottom)); }
   .mention-suggestions { right: 8px; bottom: calc(100% + 5px); left: 8px; max-height: min(296px, 40dvh); border-radius: 17px; scrollbar-gutter: auto; }
   .mention-suggestions button { min-height: 54px; }
-  .scroll-to-latest { right: 12px; bottom: calc(70px + env(safe-area-inset-bottom)); }
-  .message-action-toast { bottom: calc(70px + env(safe-area-inset-bottom)); }
+  .scroll-to-latest { right: 12px; }
   .new-conversation { position: absolute; z-index: 5; top: 8px; right: 8px; left: 8px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-solid); box-shadow: var(--shadow); }
   .conversation-details-backdrop { padding: 0; place-items: stretch; }
   .conversation-details-panel { width: 100%; height: 100%; border: 0; border-radius: 0; }

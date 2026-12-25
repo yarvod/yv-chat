@@ -115,6 +115,7 @@ const props = withDefaults(defineProps<{
   audioPlaying?: boolean
   sharedContent?: IncomingShare | null
   readEnabled?: boolean
+  unreadCount?: number
   markVisibleRead?: (conversationId: string, sequence: number) => Promise<boolean>
 }>(), {
   historyHasMore: false,
@@ -162,6 +163,7 @@ const props = withDefaults(defineProps<{
   activeAudioTrackId: null,
   audioPlaying: false,
   readEnabled: false,
+  unreadCount: 0,
   sharedContent: null,
   markVisibleRead: async () => false,
 })
@@ -258,7 +260,6 @@ interface MessageSwipeState {
   startY: number
   offset: number
   longPressFired: boolean
-  startedOnGestureSurface: boolean
 }
 const messageContextMenu = ref<MessageContextMenuState | null>(null)
 const messageSwipe = ref<MessageSwipeState | null>(null)
@@ -370,7 +371,7 @@ function attachmentUploadPercent(index: number): number | null {
   )
 }
 
-const timelineItems = computed(() => props.conversation
+const timelineDays = computed(() => props.conversation
   ? buildTimelineLayout(
       props.messages,
       props.conversation.conversationType,
@@ -855,29 +856,14 @@ function handleMessageKeydown(event: KeyboardEvent, message: TimelineMessage): v
   openMessageContext(message, rect.left + Math.min(rect.width, 180), rect.top + 24)
 }
 
-function isVideoNoteGestureTarget(target: EventTarget | null, message: TimelineMessage): boolean {
-  if (!isStandaloneVideoNote(message) || !(target instanceof Element)) return false
-  if (target.closest('.message-video-note')) return true
-  if (!target.closest('.message-video-note-shell')) return false
-  return !target.closest(
-    'button, input, textarea, audio, [role="button"], [contenteditable="true"]',
-  )
-}
-
-function isMediaGestureTarget(target: EventTarget | null): boolean {
+/**
+ * Native controls that use a drag themselves. Everything else in a bubble,
+ * including photo, file and audio buttons, can start a reply swipe or a hold;
+ * a plain tap still reaches the button.
+ */
+function ownsTouchDrag(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(
-    '.message-photo, .message-sticker',
-  ))
-}
-
-function isMessageGestureTarget(target: EventTarget | null, message: TimelineMessage): boolean {
-  return isVideoNoteGestureTarget(target, message) || isMediaGestureTarget(target)
-}
-
-function isInteractiveTarget(target: EventTarget | null, message: TimelineMessage): boolean {
-  if (isMessageGestureTarget(target, message)) return false
-  return target instanceof Element && Boolean(target.closest(
-    'button, input, textarea, video, audio, [role="button"], [contenteditable="true"]',
+    'input, textarea, video[controls], audio[controls], [contenteditable="true"]',
   ))
 }
 
@@ -901,7 +887,6 @@ function handleMessageClickCapture(event: MouseEvent, message: TimelineMessage):
     return
   }
   if (suppressedMessageClickId !== message.messageId) return
-  if (!isMessageGestureTarget(event.target, message)) return
   event.preventDefault()
   event.stopPropagation()
   clearSuppressedMessageClick()
@@ -921,8 +906,7 @@ function resetMessageSwipe(): void {
 function handleMessagePointerDown(event: PointerEvent, message: TimelineMessage): void {
   if (suppressedMessageClickId) clearSuppressedMessageClick()
   if (messageSelectionActive.value) return
-  if (event.pointerType === 'mouse' || event.button !== 0 || isInteractiveTarget(event.target, message)) return
-  const startedOnGestureSurface = isMessageGestureTarget(event.target, message)
+  if (event.pointerType === 'mouse' || event.button !== 0 || ownsTouchDrag(event.target)) return
   messageSwipe.value = {
     messageId: message.messageId,
     pointerId: event.pointerId,
@@ -930,11 +914,6 @@ function handleMessagePointerDown(event: PointerEvent, message: TimelineMessage)
     startY: event.clientY,
     offset: 0,
     longPressFired: false,
-    startedOnGestureSurface,
-  }
-  if (startedOnGestureSurface && event.currentTarget instanceof HTMLElement
-    && typeof event.currentTarget.setPointerCapture === 'function') {
-    event.currentTarget.setPointerCapture(event.pointerId)
   }
   clearLongPressTimer()
   longPressTimer = setTimeout(() => {
@@ -963,6 +942,11 @@ function handleMessagePointerMove(event: PointerEvent): void {
   if (deltaX > MESSAGE_GESTURE_SLOP_PX) {
     clearLongPressTimer()
     event.preventDefault()
+    // Keep the gesture when the touched control re-renders under the finger.
+    if (swipe.offset === 0 && event.currentTarget instanceof HTMLElement
+      && typeof event.currentTarget.setPointerCapture === 'function') {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }
     swipe.offset = Math.min(76, deltaX * 0.72)
   }
 }
@@ -971,8 +955,7 @@ function finishMessagePointer(event: PointerEvent, message: TimelineMessage): vo
   const swipe = messageSwipe.value
   if (!swipe || swipe.pointerId !== event.pointerId) return
   const shouldReply = !swipe.longPressFired && swipe.offset >= 56
-  const shouldSuppressClick = swipe.startedOnGestureSurface
-    && (swipe.longPressFired || swipe.offset > 8)
+  const shouldSuppressClick = swipe.longPressFired || swipe.offset > 8
   resetMessageSwipe()
   if (shouldSuppressClick) suppressNextMessageGestureClick(message.messageId)
   if (shouldReply) {
@@ -1874,12 +1857,13 @@ onBeforeUnmount(() => {
         <h3>Начните разговор</h3>
         <p>Первое сообщение появится у всех участников после синхронизации.</p>
       </div>
-      <template v-for="item in timelineItems" :key="item.key">
-        <div v-if="item.kind === 'day'" class="timeline-day">
-          <span>{{ item.label }}</span>
+      <section v-for="day in timelineDays" :key="day.key" class="timeline-section">
+        <div class="timeline-day">
+          <span>{{ day.label }}</span>
         </div>
         <article
-          v-else
+          v-for="item in day.messages"
+          :key="item.key"
           class="message-bubble"
           :class="{
             own: item.message.senderUserId === actorUserId,
@@ -1993,7 +1977,7 @@ onBeforeUnmount(() => {
             </span>
           </small>
         </article>
-      </template>
+      </section>
       <article
         v-for="message in outgoingMessages"
         :key="`outbox-${message.clientMessageId}`"
@@ -2032,11 +2016,15 @@ onBeforeUnmount(() => {
       v-if="showScrollToLatest || historyHasNewer"
       class="scroll-to-latest"
       type="button"
-      aria-label="Перейти к новым сообщениям"
+      :aria-label="unreadCount > 0
+        ? `Перейти к последним сообщениям, непрочитанных: ${unreadCount}`
+        : 'Перейти к последним сообщениям'"
       @click="goToLatest"
     >
       <AppIcon name="back" />
-      <span aria-hidden="true">{{ historyHasNewer ? 'К последним' : 'Новые' }}</span>
+      <span v-if="unreadCount > 0" class="scroll-to-latest__count" aria-hidden="true">
+        {{ unreadCount > 99 ? '99+' : unreadCount }}
+      </span>
     </button>
 
     <p v-if="messageActionNotice" class="message-action-toast" role="status" aria-live="polite">

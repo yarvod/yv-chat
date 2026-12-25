@@ -420,6 +420,95 @@ describe('message panel', () => {
     vi.useRealTimers()
   })
 
+  it.each([
+    ['file', '<button class="message-file target" type="button"><strong>file</strong></button>'],
+    ['audio', '<button class="message-audio target" type="button"><strong>audio</strong></button>'],
+  ])('moves a %s message with the finger and still opens it on a tap', async (_kind, template) => {
+    vi.useFakeTimers()
+    const wrapper = mount(MessagePanel, {
+      props: {
+        conversation,
+        messages: [{
+          messageId: 'message-file-gesture',
+          clientMessageId: 'client-file-gesture',
+          conversationId: 'conversation-1',
+          senderUserId: 'bob-id',
+          senderDeviceId: 'bob-device',
+          protocolVersion: 2,
+          cryptoGenerationId: 'generation-1',
+          cryptoEpoch: 1,
+          sequence: 1,
+          createdAt: '2026-08-26T12:00:01Z',
+          expiresAt: '2026-09-26T12:00:00Z',
+          ciphertextBase64: 'b3BhcXVl',
+          deletionReason: null,
+          deletedAt: null,
+          contentState: 'available' as const,
+          displayBody: '',
+          displayAttachments: [{
+            attachmentId: 'file-1',
+            kind: 'file' as const,
+            name: 'plan.pdf',
+            contentType: 'application/pdf',
+            byteSize: 128,
+          }],
+          contentSecure: true,
+        }],
+        actorUserId: 'alice-id',
+        sending: false,
+        protectionSecure: true,
+        protectionLabel: 'E2EE',
+        sendMessage: vi.fn(),
+        deleteMessage: vi.fn(),
+        deletingMessageId: null,
+        typingActorIds: [],
+        onlineActorIds: [],
+        deliveryStates: [],
+        connectionState: 'connected',
+        setTyping: vi.fn(),
+      },
+      global: { stubs: { MessageAttachments: { template } } },
+    })
+    const bubble = wrapper.get<HTMLElement>('[data-message-id="message-file-gesture"]')
+    const target = wrapper.get('.target strong').element
+    const opened = vi.fn()
+    wrapper.get('.target').element.addEventListener('click', opened)
+    const pointer = (type: string, pointerId: number, clientX: number, clientY: number) => (
+      target.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, button: 0, pointerId, pointerType: 'touch', clientX, clientY,
+      }))
+    )
+    const tap = () => target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+
+    pointer('pointerdown', 1, 24, 30)
+    pointer('pointerup', 1, 24, 30)
+    tap()
+    expect(opened).toHaveBeenCalledTimes(1)
+
+    pointer('pointerdown', 2, 10, 20)
+    pointer('pointermove', 2, 60, 22)
+    await wrapper.vm.$nextTick()
+    expect(bubble.element.style.getPropertyValue('--message-swipe-offset')).toBe('36px')
+    pointer('pointermove', 2, 100, 22)
+    pointer('pointerup', 2, 100, 22)
+    tap()
+    expect(opened).toHaveBeenCalledTimes(1)
+    await wrapper.vm.$nextTick()
+    expect(bubble.classes()).not.toContain('message-bubble--swiping')
+    expect(wrapper.get('.composer-reply').text()).toContain('plan.pdf')
+
+    pointer('pointerdown', 3, 40, 50)
+    await vi.advanceTimersByTimeAsync(500)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.message-context-menu').text()).toContain('Ответить')
+    pointer('pointerup', 3, 40, 50)
+    tap()
+    expect(opened).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
   it('copies and downloads the exact image selected from the message context menu', async () => {
     vi.useFakeTimers()
     const first = {
@@ -1736,8 +1825,64 @@ describe('message panel', () => {
     await vi.waitFor(() => {
       expect(wrapper.find('.scroll-to-latest').exists()).toBe(true)
     })
-    await wrapper.get('.scroll-to-latest').trigger('click')
+    const jump = wrapper.get('.scroll-to-latest')
+    expect(jump.text()).toBe('')
+    expect(jump.attributes('aria-label')).toBe('Перейти к последним сообщениям')
+    await wrapper.setProps({ unreadCount: 3 })
+    expect(jump.text()).toBe('3')
+    expect(jump.attributes('aria-label')).toContain('непрочитанных: 3')
+    await wrapper.setProps({ unreadCount: 120 })
+    expect(jump.text()).toBe('99+')
+    await jump.trigger('click')
     expect(scrollTo).toHaveBeenCalledWith({ top: 1_200, behavior: 'smooth' })
+  })
+
+  it('shows every date label inside its own day', () => {
+    const message = (messageId: string, sequence: number, createdAt: string) => ({
+      messageId,
+      clientMessageId: `client-${messageId}`,
+      conversationId: 'conversation-1',
+      senderUserId: 'bob-id',
+      senderDeviceId: 'bob-device',
+      protocolVersion: 1,
+      sequence,
+      createdAt,
+      expiresAt: '2026-12-31T12:00:00Z',
+      ciphertextBase64: 'b3BhcXVl',
+      deletionReason: null,
+      deletedAt: null,
+      contentState: 'available' as const,
+      displayBody: messageId,
+      contentSecure: true,
+    })
+    const wrapper = mount(MessagePanel, {
+      props: {
+        conversation,
+        messages: [
+          message('m1', 1, '2026-11-21T12:00:00Z'),
+          message('m2', 2, '2026-11-21T13:00:00Z'),
+          message('m3', 3, '2026-11-28T12:00:00Z'),
+        ],
+        actorUserId: 'alice-id',
+        sending: false,
+        protectionSecure: true,
+        protectionLabel: 'E2EE',
+        sendMessage: vi.fn(),
+        deleteMessage: vi.fn(),
+        deletingMessageId: null,
+        typingActorIds: [],
+        onlineActorIds: [],
+        deliveryStates: [],
+        connectionState: 'connected',
+        setTyping: vi.fn(),
+      },
+    })
+
+    const days = wrapper.findAll('.timeline-section')
+    expect(days.map(day => day.findAll('.timeline-day').length)).toEqual([1, 1])
+    expect(days.map(day => day.findAll('[data-message-id]').map(item => item.attributes('data-message-id'))))
+      .toEqual([['m1', 'm2'], ['m3']])
+    wrapper.unmount()
   })
 
   it('prepends older history while preserving the visual scroll anchor', async () => {
