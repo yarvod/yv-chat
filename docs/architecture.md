@@ -431,6 +431,11 @@ private signing key существует вне repository/CI artifacts, workflo
 SemVer tag из `main`. Debug certificate не входит в production signing lineage.
 
 Native haptics/system bars/keyboard/app lifecycle реализуются маленькими adapters.
+На Android отступы системных панелей задаёт только `SystemBars` (CSS insets), поэтому
+`Keyboard.resizeOnFullScreen` не включается. Тему окна, WebView и панелей приложение
+передаёт через `CapacitorSystemUi`: `SystemBars` меняет значки, собственный plugin
+`AppSurface` — фон, и он же снимает заставку по готовности первого экрана или через 2,5 с.
+Цвета `values*/colors.xml` повторяют `SYSTEM_BAR_COLORS`; это проверяет тест `capacitor`.
 APNs/FCM transport использует provider-specific device destinations и generic opaque
 routing payload, не подменяя sync или E2EE. CallKit/PushKit VoIP и Android Telecom
 остаются отдельной capability: обычный incoming-call notification не считается

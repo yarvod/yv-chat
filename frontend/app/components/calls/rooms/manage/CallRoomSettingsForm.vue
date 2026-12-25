@@ -9,6 +9,8 @@ import { MIN_CALL_ROOM_PARTICIPANTS, type CallRoom } from '../../../../domain/ca
 const props = defineProps<{ room: CallRoom }>()
 const emit = defineEmits<{ updated: [room: CallRoom] }>()
 
+const DEFAULT_VALIDITY_MS = 7 * 24 * 60 * 60_000
+
 const { $frontend } = useNuxtApp()
 const busy = ref(false)
 const notice = ref<{ text: string, error: boolean } | null>(null)
@@ -33,6 +35,11 @@ function resetForm(room: CallRoom): void {
 
 watch(() => props.room, resetForm, { immediate: true })
 watch(() => props.room.roomId, () => { notice.value = null })
+// An empty date field is a blank box on phones, so offer a week to adjust.
+watch(permanent, (isPermanent) => {
+  if (isPermanent || expiresLocal.value) return
+  expiresLocal.value = toLocalInput(new Date(Date.now() + DEFAULT_VALIDITY_MS).toISOString())
+})
 
 async function save(): Promise<void> {
   if (busy.value) return

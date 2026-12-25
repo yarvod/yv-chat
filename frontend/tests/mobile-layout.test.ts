@@ -174,8 +174,20 @@ describe('mobile application shell', () => {
     expect(css).toMatch(/html\.app-native body \{ overflow: hidden; \}/)
     expect(css).toMatch(/html\.app-native \.auth-layout \{[\s\S]*position: fixed;[\s\S]*inset: 0;[\s\S]*overflow: auto;/)
     expect(mobileBlock).toMatch(/\.auth-hero \{[^}]*padding: max\(25px, calc\(env\(safe-area-inset-top, 0px\) \+ 12px\)\)/)
-    expect(mobileBlock).toMatch(/html\.app-native--android \.product-shell::before \{[^}]*height: env\(safe-area-inset-top, 0px\);[^}]*linear-gradient/)
+    // A fixed-height grid shrinks `overflow: hidden` rows to min-height and cuts the title.
+    expect(css).toMatch(/html\.app-native \.auth-layout \{[^}]*grid-auto-rows: max-content;/)
     expect(css).not.toMatch(/(?:^|\n)\.auth-layout \{[^}]*position: fixed;/)
+  })
+
+  it('continues the screen under the status bar without a separate strip', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app/assets/main.css'), 'utf8')
+    const mobileBlock = css.slice(css.indexOf('@media (max-width: 840px)'))
+
+    expect(css).not.toContain('.product-shell::before')
+    expect(mobileBlock).toContain('.product-shell:has(.messenger-shell) { background: var(--surface-solid); }')
+    expect(mobileBlock).toMatch(/\.conversation-header \{[^}]*background: var\(--surface-solid\);/)
+    expect(mobileBlock).toMatch(/\.product-content \{[^}]*background: none;/)
+    expect(mobileBlock).toMatch(/\.page-view \{[^}]*background: none;/)
   })
 
   it('pairs bottom-tab press feedback with a semantic selection haptic', () => {

@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { SYSTEM_BAR_COLORS } from '../app/infrastructure/browser/theme-preferences'
+
 describe('Capacitor native boundary', () => {
   it('uses a local bundle without production remote-navigation escape hatches', () => {
     const config = readFileSync(resolve(process.cwd(), 'capacitor.config.ts'), 'utf8')
@@ -15,7 +17,9 @@ describe('Capacitor native boundary', () => {
     expect(config).not.toContain('allowNavigation')
     expect(config).toContain('CapacitorCookies: { enabled: true }')
     expect(config).toContain('CapacitorHttp: { enabled: true }')
-    expect(config).toContain("adjustMarginsForEdgeToEdge: 'force'")
+    // SystemBars owns the insets; a second keyboard resizer on top of it is unsupported.
+    expect(config).toContain("SystemBars: { insetsHandling: 'css', initialViewportFitValueHint: 'cover' }")
+    expect(config).not.toContain('resizeOnFullScreen')
     expect(nuxt).toContain("nativeBuild ? [] : ['@vite-pwa/nuxt']")
   })
 
@@ -69,6 +73,33 @@ describe('Capacitor native boundary', () => {
       expect(source).toMatch(/voice|communication/iu)
       expect(source).toMatch(/proximity/iu)
     }
+  })
+
+  it('starts Android in the app colors instead of the AppCompat defaults', () => {
+    const res = (path: string): string => readFileSync(resolve(process.cwd(), 'android/app/src/main/res', path), 'utf8')
+    const styles = res('values/styles.xml')
+    const color = (path: string, name: string): string | undefined => (
+      new RegExp(`name="${name}">(#[0-9A-F]{6})<`).exec(res(path))?.[1]?.toLowerCase()
+    )
+
+    expect(color('values/colors.xml', 'window_background')).toBe(SYSTEM_BAR_COLORS.light)
+    expect(color('values-night/colors.xml', 'window_background')).toBe(SYSTEM_BAR_COLORS.dark)
+    expect(color('values/colors.xml', 'colorAccent')).toBe('#7159ea')
+    expect(color('values-night/colors.xml', 'colorAccent')).toBe('#9c8cff')
+    expect(styles).toContain('<item name="android:windowBackground">@color/window_background</item>')
+    expect(styles).toContain('<item name="windowSplashScreenBackground">@color/window_background</item>')
+    // `android:background` in an activity theme stretches the picture over every view.
+    expect(styles).not.toContain('android:background"')
+  })
+
+  it('gives the Android splash up after a bounded wait', () => {
+    const java = (name: string): string => readFileSync(
+      resolve(process.cwd(), 'android/app/src/main/java/de/com/yoowee/chat', name),
+      'utf8',
+    )
+
+    expect(java('MainActivity.java')).toMatch(/installSplashScreen\(this\);[\s\S]*super\.onCreate/)
+    expect(java('AppSurfacePlugin.java')).toMatch(/!ready && SystemClock\.uptimeMillis\(\) - startedAt < MAX_SPLASH_MS/)
   })
 
   it('keeps Android realtime cookies inside a bounded native WebSocket bridge', () => {

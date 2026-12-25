@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 
 import CallRoomCreateForm from './CallRoomCreateForm.vue'
+import ConversationListSkeleton from '../../../chat/ConversationListSkeleton.vue'
 import AppIcon from '../../../ui/AppIcon.vue'
 import type { CallRoom } from '../../../../domain/calls/call-room'
 import { callRoomTitle } from '../../../../presentation/calls/call-room-view'
@@ -75,10 +76,7 @@ function created(room: CallRoom): void {
     <p v-if="error" class="room-sidebar__error" role="alert">{{ error }}</p>
 
     <nav class="conversation-list" aria-label="Комнаты">
-      <div v-if="loading" class="empty-conversations">
-        <span class="loading-orbit" aria-hidden="true" />
-        <p>Загружаем комнаты…</p>
-      </div>
+      <ConversationListSkeleton v-if="loading" />
       <template v-else>
         <button
           v-for="room in rooms"

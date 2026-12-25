@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'v
 import type { ScreenShareQuality, VoiceCallAudioOutput, VoiceCallState } from '../../domain/calls/voice-call'
 import { SCREEN_SHARE_FRAME_RATES, SCREEN_SHARE_RESOLUTIONS } from '../../domain/calls/voice-call'
 import { voiceCallStatus } from '../../presentation/calls/voice-call-status'
+import { useDarkSystemBars } from '../../presentation/composables/useDarkSystemBars'
 import type { AppIconName } from '../../presentation/icons'
 import AppIcon from '../ui/AppIcon.vue'
 
@@ -28,6 +29,8 @@ const props = defineProps<{
   minimize: () => void
   dismiss: () => void
 }>()
+
+useDarkSystemBars()
 
 const now = ref(Date.now())
 const overlay = ref<HTMLElement | null>(null)

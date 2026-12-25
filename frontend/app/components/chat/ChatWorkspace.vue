@@ -19,6 +19,7 @@ import { DEFAULT_SCREEN_SHARE_QUALITY } from '../../domain/calls/voice-call'
 import type { ConversationAudioSource } from '../../presentation/composables/useConversationAudioPlayer'
 import { useConversationAudioPlayer } from '../../presentation/composables/useConversationAudioPlayer'
 import { useIncomingShare } from '../../presentation/composables/useIncomingShare'
+import { useScreenLoading } from '../../presentation/composables/useScreenLoading'
 import {
   selectedConversationId,
   selectedMessageId,
@@ -85,6 +86,10 @@ const startupTapReady = computed(() => (
   && messenger.state.phase !== 'loading'
   && messenger.state.conversations.some(item => item.conversationId === routeConversationId.value)
 ))
+useScreenLoading(() => {
+  if (messenger.state.phase === 'loading') return 'Загружаем чаты…'
+  return routeConversationPending.value ? 'Открываем чат…' : null
+})
 const incomingShare = useIncomingShare()
 /** Only a chat chosen after the share arrived may receive it, never the open one by itself. */
 const shareConversationId = ref<string | null>(null)
@@ -461,11 +466,14 @@ onBeforeUnmount(() => {
       :read-states="messenger.state.readStates"
       :presence-indicators="presenceIndicators"
       :creating="messenger.state.creating"
+      :loading="messenger.state.phase === 'loading'"
+      :failed="messenger.state.phase === 'offline' || messenger.state.phase === 'error'"
       :haptic="$frontend.haptics.perform.bind($frontend.haptics)"
       @select="selectConversation"
       @direct="createDirect"
       @group="createGroup"
       @refresh-directory="messenger.refreshDirectory"
+      @retry="messenger.load(routeConversationId)"
     >
       <template v-if="incomingShare.state.value.phase !== 'none'" #notice>
         <IncomingShareNotice
@@ -478,11 +486,8 @@ onBeforeUnmount(() => {
     <div
       v-if="messenger.state.phase === 'loading' || routeConversationPending"
       class="conversation-placeholder"
-      aria-live="polite"
-    >
-      <span class="loading-orbit" aria-hidden="true" />
-      <p>{{ messenger.state.phase === 'loading' ? 'Загружаем диалоги…' : 'Открываем диалог…' }}</p>
-    </div>
+      aria-busy="true"
+    />
     <div v-else class="workspace-main">
       <p v-if="workspaceNotice" class="workspace-message" role="alert">
         {{ workspaceNotice }}

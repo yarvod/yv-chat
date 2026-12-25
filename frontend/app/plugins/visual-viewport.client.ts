@@ -1,3 +1,5 @@
+import { opensKeyboard } from '../infrastructure/browser/keyboard-target'
+
 export default defineNuxtPlugin(nuxtApp => {
   const root = document.documentElement
   const viewport = window.visualViewport
@@ -15,15 +17,8 @@ export default defineNuxtPlugin(nuxtApp => {
     })
   }
 
-  const isTextEntry = (target: EventTarget | null): boolean => {
-    if (target instanceof HTMLTextAreaElement) return true
-    if (target instanceof HTMLElement && target.isContentEditable) return true
-    if (!(target instanceof HTMLInputElement)) return false
-    return !['button', 'checkbox', 'color', 'file', 'hidden', 'radio', 'range', 'reset', 'submit'].includes(target.type)
-  }
-
   const handleFocusIn = (event: FocusEvent) => {
-    if (!isTextEntry(event.target)) return
+    if (!opensKeyboard(event.target)) return
     if (keyboardReleaseTimer !== null) window.clearTimeout(keyboardReleaseTimer)
     keyboardReleaseTimer = null
     root.classList.add('app-keyboard-active')
@@ -33,7 +28,7 @@ export default defineNuxtPlugin(nuxtApp => {
     if (keyboardReleaseTimer !== null) window.clearTimeout(keyboardReleaseTimer)
     keyboardReleaseTimer = window.setTimeout(() => {
       keyboardReleaseTimer = null
-      if (isTextEntry(document.activeElement)) return
+      if (opensKeyboard(document.activeElement)) return
       root.classList.remove('app-keyboard-active')
     }, 0)
   }

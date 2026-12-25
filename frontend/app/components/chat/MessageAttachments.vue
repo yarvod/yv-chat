@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { isAudioAttachment } from '../../application/messaging/conversation-audio'
 import type { MessageAttachment } from '../../domain/messaging/models'
+import { useDarkSystemBars } from '../../presentation/composables/useDarkSystemBars'
 import AppIcon from '../ui/AppIcon.vue'
 
 interface MediaState {
@@ -47,6 +48,7 @@ const viewerRoot = ref<HTMLElement | null>(null)
 const viewerImage = ref<HTMLImageElement | null>(null)
 const viewerCloseButton = ref<HTMLButtonElement | null>(null)
 const activeMediaIndex = ref<number | null>(null)
+useDarkSystemBars(() => activeMediaIndex.value !== null)
 const imageZoom = ref(1)
 const imagePanX = ref(0)
 const imagePanY = ref(0)

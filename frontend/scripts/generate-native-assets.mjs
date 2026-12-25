@@ -1,3 +1,4 @@
+import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import sharp from 'sharp'
@@ -10,11 +11,11 @@ const ios = resolve(root, 'ios/App/App/Assets.xcassets')
 const midnight = '#07111f'
 
 const androidDensities = {
-  mdpi: { icon: 48, foreground: 108 },
-  hdpi: { icon: 72, foreground: 162 },
-  xhdpi: { icon: 96, foreground: 216 },
-  xxhdpi: { icon: 144, foreground: 324 },
-  xxxhdpi: { icon: 192, foreground: 432 },
+  mdpi: { icon: 48, foreground: 108, splash: 288 },
+  hdpi: { icon: 72, foreground: 162, splash: 432 },
+  xhdpi: { icon: 96, foreground: 216, splash: 576 },
+  xxhdpi: { icon: 144, foreground: 324, splash: 864 },
+  xxxhdpi: { icon: 192, foreground: 432, splash: 1152 },
 }
 
 async function brandedIcon(size, output) {
@@ -36,6 +37,17 @@ async function transparentSymbol(size, output) {
     .toFile(output)
 }
 
+// Android 12+ draws the splash icon on a 288dp canvas and masks it with a 192dp circle.
+async function splashMark(size, output) {
+  const mark = await sharp(symbol, { density: 1024 })
+    .resize(Math.round(size * 0.5), Math.round(size * 0.5), { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .png()
+    .toBuffer()
+  await sharp({
+    create: { width: size, height: size, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  }).composite([{ input: mark, gravity: 'center' }]).png({ compressionLevel: 9 }).toFile(output)
+}
+
 async function splash(size, output) {
   const mark = await sharp(symbol, { density: 1024 })
     .resize(Math.round(size * 0.28), Math.round(size * 0.28), { fit: 'contain' })
@@ -52,6 +64,8 @@ for (const [density, sizes] of Object.entries(androidDensities)) {
     brandedIcon(sizes.icon, resolve(directory, 'ic_launcher.png')),
     brandedIcon(sizes.icon, resolve(directory, 'ic_launcher_round.png')),
     transparentSymbol(sizes.foreground, resolve(directory, 'ic_launcher_foreground.png')),
+    mkdir(resolve(android, `drawable-${density}`), { recursive: true })
+      .then(() => splashMark(sizes.splash, resolve(android, `drawable-${density}`, 'splash_mark.png'))),
   ])
 }
 
@@ -60,22 +74,6 @@ await brandedIcon(
   resolve(ios, 'AppIcon.appiconset/AppIcon-512@2x.png'),
 )
 
-const splashTargets = [
-  ['drawable', 480],
-  ['drawable-land-mdpi', 480],
-  ['drawable-land-hdpi', 800],
-  ['drawable-land-xhdpi', 1280],
-  ['drawable-land-xxhdpi', 1600],
-  ['drawable-land-xxxhdpi', 1920],
-  ['drawable-port-mdpi', 480],
-  ['drawable-port-hdpi', 800],
-  ['drawable-port-xhdpi', 1280],
-  ['drawable-port-xxhdpi', 1600],
-  ['drawable-port-xxxhdpi', 1920],
-]
-await Promise.all(splashTargets.map(([directory, size]) => (
-  splash(size, resolve(android, directory, 'splash.png'))
-)))
 await Promise.all([
   'splash-2732x2732.png',
   'splash-2732x2732-1.png',

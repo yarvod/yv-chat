@@ -11,6 +11,7 @@ import ConversationSidebar from '../app/components/chat/ConversationSidebar.vue'
 import type { CurrentAccount } from '../app/domain/accounts/account'
 import type { Conversation } from '../app/domain/messaging/models'
 import { useIncomingShare } from '../app/presentation/composables/useIncomingShare'
+import { useScreenLoadingLabel } from '../app/presentation/composables/useScreenLoading'
 import {
   conversationAudioPlayerKey,
   createConversationAudioPlayerController,
@@ -184,6 +185,39 @@ afterEach(() => {
   messengerHarness.current = null
 })
 
+describe('conversation list before the first sync', () => {
+  const props = {
+    user,
+    conversations: [],
+    directory: [],
+    activeConversationId: null,
+    readStates: [],
+    presenceIndicators: [],
+    creating: false,
+  }
+
+  it('does not claim there are no chats while they are loading', async () => {
+    const wrapper = mount(ConversationSidebar, { props: { ...props, loading: true } })
+    mounted = wrapper
+
+    expect(wrapper.find('.conversation-skeleton').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Пока нет диалогов')
+
+    await wrapper.setProps({ loading: false })
+    expect(wrapper.text()).toContain('Пока нет диалогов')
+    expect(wrapper.find('.conversation-skeleton').exists()).toBe(false)
+  })
+
+  it('offers a retry instead of an empty inbox when the first load failed', async () => {
+    const wrapper = mount(ConversationSidebar, { props: { ...props, failed: true } })
+    mounted = wrapper
+
+    expect(wrapper.text()).not.toContain('Пока нет диалогов')
+    await wrapper.get('.empty-conversations button').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
+})
+
 describe('conversation list touch selection', () => {
   it('emits only the tapped row even after another row received hover/touch input', async () => {
     const wrapper = mount(ConversationSidebar, {
@@ -263,10 +297,12 @@ describe('conversation list touch selection', () => {
     )
     expect(messenger.selectConversation).not.toHaveBeenCalled()
     expect(wrapper.find('.message-panel-stub').exists()).toBe(false)
-    expect(wrapper.get('.conversation-placeholder').text()).toContain('Открываем диалог')
+    expect(wrapper.find('.conversation-placeholder').exists()).toBe(true)
+    expect(useScreenLoadingLabel().value).toBe('Открываем чат…')
 
     finishLoad()
     await flushPromises()
+    expect(useScreenLoadingLabel().value).toBeNull()
 
     expect(messenger.selectConversation).toHaveBeenCalledWith(bob.conversationId, null)
     expect(wrapper.get('.message-panel-stub').attributes('data-conversation')).toBe(bob.conversationId)

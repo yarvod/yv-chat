@@ -11,6 +11,7 @@ import type { PresenceIndicator } from '../../application/messaging/presence-ind
 import type { HapticIntent } from '../../application/ports/haptics'
 import { countLabel } from '../../presentation/plural'
 import AppIcon from '../ui/AppIcon.vue'
+import ConversationListSkeleton from './ConversationListSkeleton.vue'
 import NewConversationForm from './NewConversationForm.vue'
 
 const props = defineProps<{
@@ -21,6 +22,9 @@ const props = defineProps<{
   readStates: readonly ConversationReadState[]
   presenceIndicators: readonly PresenceIndicator[]
   creating: boolean
+  loading?: boolean
+  /** The first load failed: an empty list then says nothing about the user's chats. */
+  failed?: boolean
   haptic?: (intent: HapticIntent) => void
 }>()
 const emit = defineEmits<{
@@ -28,6 +32,7 @@ const emit = defineEmits<{
   direct: [userId: string]
   group: [title: string, userIds: string[]]
   refreshDirectory: []
+  retry: []
 }>()
 const creatingNew = ref(false)
 const query = ref('')
@@ -104,7 +109,7 @@ function toggleNewConversation(): void {
 <template>
   <aside class="sidebar">
     <div class="sidebar-actions">
-      <h2 v-if="creatingNew" class="sidebar-title">Новый чат</h2>
+      <h2 class="sidebar-title">{{ creatingNew ? 'Новый чат' : 'Чаты' }}</h2>
       <button
         class="new-chat-button"
         type="button"
@@ -173,7 +178,14 @@ function toggleNewConversation(): void {
             </span>
           </span>
         </button>
-        <div v-if="filteredConversations.length === 0" class="empty-conversations">
+        <ConversationListSkeleton v-if="loading && conversations.length === 0" />
+        <div v-else-if="failed && conversations.length === 0" class="empty-conversations" role="alert">
+          <span class="empty-icon" aria-hidden="true"><AppIcon name="chat" /></span>
+          <h2>Чаты не загрузились</h2>
+          <p>Проверьте соединение и попробуйте ещё раз.</p>
+          <button class="button button--primary button--compact" type="button" @click="emit('retry')">Повторить</button>
+        </div>
+        <div v-else-if="filteredConversations.length === 0" class="empty-conversations">
           <span class="empty-icon" aria-hidden="true"><AppIcon name="chat" /></span>
           <h2>{{ query ? 'Ничего не найдено' : 'Пока нет диалогов' }}</h2>
           <p v-if="query">Попробуйте изменить запрос.</p>

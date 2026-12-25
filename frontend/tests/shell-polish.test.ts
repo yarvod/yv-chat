@@ -1,11 +1,12 @@
 import { mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { effectScope, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import ConversationSidebar from '../app/components/chat/ConversationSidebar.vue'
 import LogoutDeviceCard from '../app/components/settings/LogoutDeviceCard.vue'
 import BrandMark from '../app/components/ui/BrandMark.vue'
 import ConnectionStatus from '../app/components/ui/ConnectionStatus.vue'
+import { useScreenLoading } from '../app/presentation/composables/useScreenLoading'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -72,6 +73,28 @@ describe('global connection status', () => {
     reportState?.('offline')
     await wrapper.vm.$nextTick()
     expect(wrapper.get('[role="status"]').text()).toContain('Нет соединения')
+  })
+
+  it('also says what is loading, unless the connection is lost', async () => {
+    const state = ref('connected')
+    vi.stubGlobal('useState', () => state)
+    vi.stubGlobal('useNuxtApp', () => ({
+      $frontend: { createConnectionMonitor: () => ({ start: vi.fn(), stop: vi.fn() }) },
+    }))
+    const screen = effectScope()
+    screen.run(() => useScreenLoading('Загружаем чаты…'))
+
+    const wrapper = mount(ConnectionStatus)
+    expect(wrapper.get('.global-connection--loading').text()).toBe('Загружаем чаты…')
+
+    state.value = 'offline'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toBe('Нет соединения')
+
+    state.value = 'connected'
+    screen.stop()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
   })
 })
 
