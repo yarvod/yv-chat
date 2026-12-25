@@ -339,7 +339,7 @@ async function leave(): Promise<void> {
           <form v-if="canManage" class="group-title-form" @submit.prevent="submitTitle">
             <label for="group-title">Название</label>
             <div>
-              <input id="group-title" v-model="title" maxlength="100" required :disabled="busy">
+              <input id="group-title" v-model="title" autocomplete="off" maxlength="100" required :disabled="busy">
               <button type="submit" :disabled="busy || !title.trim() || title.trim() === conversation.title">
                 Сохранить
               </button>

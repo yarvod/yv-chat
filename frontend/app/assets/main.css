@@ -156,6 +156,35 @@ input, select, textarea {
   transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
 }
 input:focus, select:focus, textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 16%, transparent); }
+/* A text field already shows focus with its border and glow; the generic `:focus-visible` outline
+   would draw a second frame around it. Transparent instead of `none`: Windows high-contrast mode
+   drops shadows and paints this outline in a system color. */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]):focus-visible,
+select:focus-visible,
+textarea:focus-visible { outline-color: transparent; }
+/* Fields made of an icon, an input and buttons: the wrapper carries the frame, the input is bare. */
+.conversation-search > input,
+.chat-search > input,
+.people-picker__field > input { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.conversation-search:has(> input:focus),
+.people-picker__field:has(> input:focus) { border-color: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 16%, transparent); }
+.chat-search:has(> input:focus) { border-color: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 16%, transparent), var(--shadow); }
+/* Search fields without the browser's own look: no inner icon, our clear button. */
+input[type="search"] { appearance: none; -webkit-appearance: none; }
+input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; }
+input[type="search"]::-webkit-search-cancel-button {
+  width: 16px;
+  height: 16px;
+  margin: 0 0 0 6px;
+  -webkit-appearance: none;
+  background: var(--muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 6 12 12M18 6 6 18'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='m6 6 12 12M18 6 6 18'/%3E%3C/svg%3E") center / contain no-repeat;
+  cursor: pointer;
+}
+.conversation-search > input::-webkit-search-cancel-button { display: none; }
+/* Safari ignores autocomplete="off" and may put its saved-password key into a search field. */
+input[type="search"]::-webkit-credentials-auto-fill-button { display: none !important; visibility: hidden; pointer-events: none; }
 /* Native selects get the field look and a chevron instead of the OS grey control. Rules that
    restyle a select must set background-color, not the `background` shorthand. */
 select {
@@ -235,9 +264,7 @@ input[type="checkbox"]:focus, input[type="radio"]:focus { box-shadow: none; }
 .new-chat-button .app-icon { width: 21px; height: 21px; }
 .new-chat-button:active { transform: translateZ(0) scale(.9); }
 .conversation-search { display: grid; grid-template-columns: 22px minmax(0, 1fr) 28px; align-items: center; gap: 7px; min-height: 42px; margin: 10px 12px 4px; padding: 0 8px 0 12px; border: 1px solid transparent; border-radius: 13px; color: var(--muted); background: var(--field); }
-.conversation-search:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 10%, transparent); }
-.conversation-search input { min-height: 38px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-.conversation-search input:focus { border: 0; box-shadow: none; }
+.conversation-search input { min-height: 38px; padding: 0; }
 .conversation-search button { display: grid; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 50%; color: var(--muted); background: var(--surface-hover); }
 .conversation-search button .app-icon { width: 14px; height: 14px; }
 .conversation-list { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 2px; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 10px; scrollbar-gutter: stable; }
@@ -297,7 +324,7 @@ input[type="checkbox"]:focus, input[type="radio"]:focus { box-shadow: none; }
 .chat-search-button:hover, .voice-call-button:hover { color: var(--primary); background: var(--surface-hover); }
 .chat-search { position: absolute; z-index: 8; top: 76px; right: 18px; left: 18px; display: grid; grid-template-columns: 22px minmax(100px, 1fr) auto repeat(4, auto); align-items: center; gap: 6px; min-height: 50px; padding: 6px 8px 6px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-solid); box-shadow: var(--shadow); }
 .chat-search > .app-icon { color: var(--muted); }
-.chat-search input { min-width: 0; height: 38px; border: 0; background: transparent; }
+.chat-search input { min-width: 0; height: 38px; }
 .chat-search > span { color: var(--muted); font-size: .7rem; white-space: nowrap; }
 .chat-search button { min-width: 36px; min-height: 36px; padding: 4px 8px; border: 0; border-radius: 10px; color: var(--primary); background: transparent; }
 .chat-search button:hover { background: var(--surface-hover); }
@@ -689,10 +716,8 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
 
 .people-picker { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 6px; }
 .people-picker__field { display: flex; max-height: 122px; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; overflow-y: auto; border: 1px solid transparent; border-radius: 14px; color: var(--muted); background: var(--field); cursor: text; }
-.people-picker__field:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 10%, transparent); }
 .people-picker__field > .app-icon { flex: none; width: 19px; height: 19px; }
-.people-picker__field input { width: auto; min-width: 118px; min-height: 32px; flex: 1; padding: 0 2px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-.people-picker__field input:focus { border: 0; box-shadow: none; }
+.people-picker__field input { width: auto; min-width: 118px; min-height: 32px; flex: 1; padding: 0 2px; }
 .people-picker__list { display: grid; min-height: 0; flex: 1; align-content: start; gap: 2px; margin: 0 -4px; padding: 0 4px; overflow-y: auto; overscroll-behavior: contain; }
 .people-picker__empty { margin: 0; padding: 26px 12px; color: var(--muted); font-size: .86rem; line-height: 1.45; text-align: center; }
 

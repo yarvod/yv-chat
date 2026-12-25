@@ -68,7 +68,7 @@ function submit(): void {
           <template v-if="groupInitial">{{ groupInitial }}</template>
           <AppIcon v-else name="users" />
         </span>
-        <input v-model="groupTitle" required maxlength="100" placeholder="Название группы" aria-label="Название группы">
+        <input v-model="groupTitle" name="group-title" autocomplete="off" required maxlength="100" placeholder="Название группы" aria-label="Название группы">
       </div>
       <PeoplePicker
         v-model="groupUserIds"

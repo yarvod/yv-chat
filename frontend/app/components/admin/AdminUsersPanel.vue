@@ -303,8 +303,8 @@ onBeforeUnmount(clearCredential)
 
       <form class="admin-search" role="search" @submit.prevent="load(0)">
         <label>
-          <span class="sr-only">Поиск пользователей</span>
-          <input v-model="search" type="search" maxlength="80" placeholder="Поиск по имени или логину" autocomplete="off">
+          <span class="sr-only">Поиск людей</span>
+          <input v-model="search" type="search" name="people-search" maxlength="80" placeholder="Поиск людей" autocomplete="off">
         </label>
         <button class="button button--secondary button--compact" type="submit">Найти</button>
       </form>

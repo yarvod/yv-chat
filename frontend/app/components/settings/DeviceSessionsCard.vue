@@ -94,7 +94,7 @@ onMounted(load)
         <span class="device-session-icon">{{ item.isCurrent ? '●' : '○' }}</span>
         <div class="device-session-main">
           <form v-if="editingId === item.deviceId" class="device-rename-form" @submit.prevent="rename(item)">
-            <input v-model="editingName" required maxlength="80" aria-label="Новое имя устройства">
+            <input v-model="editingName" autocomplete="off" required maxlength="80" aria-label="Новое имя устройства">
             <button class="button button--primary button--compact" type="submit" :disabled="busy">Сохранить</button>
             <button class="text-button" type="button" @click="editingId = null; editingName = ''">Отмена</button>
           </form>
