@@ -11,7 +11,20 @@ not be replaced with the broader JavaScript `unsafe-eval`. Without it, public
 crypto assets still return HTTP 200 but device provisioning stops before the
 `PUT /api/v1/devices/current/crypto-identity` registration request.
 
-## Latest rollout — v1.1.1: date labels, jump button, reply swipe on files
+## Latest rollout — minimized room call
+
+- Deployed on 2026-12-25 from `6cd061b2910d6220d8fc2a4ad7e7497193983016` (frontend only:
+  `WP-167`). PWA only: no Android release, native work is on hold.
+  [Production workflow 51759356717](https://github.com/yarvod/yv-chat/actions/runs/51759356717)
+  passed verification and both image builds; CI `51759356558` passed.
+- The first rollout attempt stopped at `compose pull`: the VPS got a TLS handshake timeout
+  from `auth.docker.io` for the pinned PostgreSQL image. Nothing had been changed at that
+  point. Rerunning only the failed job succeeded.
+- No migration, Nginx or coturn change. API, frontend and PostgreSQL are healthy, cleanup runs.
+- Production probes on both origins: `/chat`, `/rooms`, `/login`, `/call`, manifest, `sw.js`
+  and API health 200; anonymous conversation list 401; the served CSS has the call bar.
+
+## Prior rollout — v1.1.1: date labels, jump button, reply swipe on files
 
 - Deployed on 2026-12-25 from `6450eebbd08eaf63ed38eb046c5d8f6ca96884f1` (frontend only:
   `WP-166`, `BUG-186`–`BUG-188`).
