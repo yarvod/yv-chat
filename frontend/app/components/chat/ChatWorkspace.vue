@@ -19,6 +19,7 @@ import { DEFAULT_SCREEN_SHARE_QUALITY } from '../../domain/calls/voice-call'
 import type { ConversationAudioSource } from '../../presentation/composables/useConversationAudioPlayer'
 import { useConversationAudioPlayer } from '../../presentation/composables/useConversationAudioPlayer'
 import { useIncomingShare } from '../../presentation/composables/useIncomingShare'
+import { useRoomCall } from '../../presentation/composables/useRoomCall'
 import { useScreenLoading } from '../../presentation/composables/useScreenLoading'
 import {
   selectedConversationId,
@@ -31,6 +32,8 @@ import VoiceCallOverlay from './VoiceCallOverlay.vue'
 import VoiceCallMiniBar from './VoiceCallMiniBar.vue'
 import ConversationDetailsPanel from './ConversationDetailsPanel.vue'
 
+const CALL_NOTICE_MS = 5_000
+
 const props = defineProps<{ user: CurrentAccount }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
 const messenger = useMessenger(
@@ -40,6 +43,7 @@ const messenger = useMessenger(
 )
 const { $frontend } = useNuxtApp()
 const audioPlayer = useConversationAudioPlayer()
+const roomCall = useRoomCall()
 const route = useRoute()
 const realtime = $frontend.createRealtimeSync()
 const calls = $frontend.createVoiceCalls(
@@ -56,6 +60,8 @@ const presenceIndicators = ref<readonly PresenceIndicator[]>([])
 const connectionState = ref<RealtimeConnectionState>('connecting')
 const callState = ref<VoiceCallState>(callsState())
 const callMinimized = ref(false)
+const callNotice = ref<string | null>(null)
+let callNoticeTimer: ReturnType<typeof setTimeout> | null = null
 const conversationDetailsOpen = ref(false)
 const openingConversationId = ref<string | null>(null)
 const startupConversationId = selectedConversationId(route.query.conversation)
@@ -132,7 +138,32 @@ function callsState() {
   }
 }
 
+// One call at a time: two of them would compete for the microphone and the speaker.
+const roomCallLive = roomCall.live
+const roomCallExpanded = roomCall.expanded
+/** A ringing personal call says that the answer costs the room call. */
+const shownCallState = computed<VoiceCallState>(() => (
+  roomCallLive.value && callState.value.phase === 'incoming'
+    ? { ...callState.value, notice: 'Входящий звонок. Ответ завершит текущий созвон' }
+    : callState.value
+))
+
+function acceptCall(): Promise<void> {
+  roomCall.close()
+  return calls.accept()
+}
+
+function refuseCallDuringRoomCall(): void {
+  callNotice.value = 'Вы уже в созвоне. Выйдите из него, чтобы позвонить.'
+  if (callNoticeTimer !== null) clearTimeout(callNoticeTimer)
+  callNoticeTimer = setTimeout(() => { callNotice.value = null }, CALL_NOTICE_MS)
+}
+
 async function startCall(conversationId: string): Promise<void> {
+  if (roomCallLive.value) {
+    refuseCallDuringRoomCall()
+    return
+  }
   const conversation = messenger.state.conversations.find(item => (
     item.conversationId === conversationId && item.conversationType === 'direct'
   ))
@@ -227,7 +258,9 @@ const activeTypingActorIds = computed(() => typingIndicators.value
 const activeOnlineActorIds = computed(() => presenceIndicators.value
   .filter(item => item.conversationId === messenger.state.activeConversationId)
   .map(item => item.userId))
-const workspaceNotice = computed(() => messenger.state.message ?? messenger.outbox.state.notice)
+const workspaceNotice = computed(() => (
+  callNotice.value ?? messenger.state.message ?? messenger.outbox.state.notice
+))
 const targetMessageId = computed(() => (
   selectedConversationId(route.query.conversation) === messenger.state.activeConversationId
     ? selectedMessageId(route.query.message)
@@ -405,6 +438,7 @@ watch(currentAudioSource, source => {
 
 onBeforeUnmount(() => {
   wakeLock.hold(false)
+  if (callNoticeTimer !== null) clearTimeout(callNoticeTimer)
   clearIncomingShare()
   closeAudioPlayer()
   messenger.dispose()
@@ -430,10 +464,10 @@ onBeforeUnmount(() => {
   >
     <VoiceCallMiniBar
       v-if="callState.phase !== 'idle' && callMinimized"
-      :state="callState"
+      :state="shownCallState"
       :peer-name="callPeerName"
       :expand="expandCall"
-      :accept="calls.accept.bind(calls)"
+      :accept="acceptCall"
       :reject="calls.reject.bind(calls)"
       :hangup="calls.hangup.bind(calls)"
       :toggle-mute="calls.toggleMute.bind(calls)"
@@ -443,9 +477,9 @@ onBeforeUnmount(() => {
     />
     <VoiceCallOverlay
       v-if="callState.phase !== 'idle' && !callMinimized"
-      :state="callState"
+      :state="shownCallState"
       :peer-name="callPeerName"
-      :accept="calls.accept.bind(calls)"
+      :accept="acceptCall"
       :reject="calls.reject.bind(calls)"
       :hangup="calls.hangup.bind(calls)"
       :toggle-mute="calls.toggleMute.bind(calls)"
@@ -538,10 +572,10 @@ onBeforeUnmount(() => {
         :viewport-anchor="messenger.activeViewportAnchor.value"
         :target-message-id="targetMessageId"
         :save-viewport="messenger.rememberViewport"
-        :read-enabled="route.path === '/chat' && !conversationDetailsOpen && (callState.phase === 'idle' || callState.phase === 'ended' || callMinimized)"
+        :read-enabled="route.path === '/chat' && !conversationDetailsOpen && !roomCallExpanded && (callState.phase === 'idle' || callState.phase === 'ended' || callMinimized)"
         :mark-visible-read="messenger.markVisibleRead"
         :unread-count="activeUnreadCount"
-        :video-note-recorder="$frontend.videoNoteRecorder"
+        :video-note-recorder="roomCallLive ? undefined : $frontend.videoNoteRecorder"
         :start-call="startCall"
         :haptic="$frontend.haptics.perform.bind($frontend.haptics)"
         :active-audio-track-id="activeAudioTrackId"

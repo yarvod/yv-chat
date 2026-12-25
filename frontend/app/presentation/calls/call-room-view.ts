@@ -1,5 +1,5 @@
 import type { CallRoomSessionEnd, CallRoomSessionState } from '../../application/calls/rooms/call-room-session-service'
-import type { RoomMediaError } from '../../application/calls/rooms/room-call-service'
+import type { RoomCallState, RoomMediaError } from '../../application/calls/rooms/room-call-service'
 import type { RoomPeerState } from '../../application/ports/room-call-media'
 import type { CallParticipantStatus, CallRoom, CallWaitingGuest } from '../../domain/calls/call-room'
 
@@ -171,4 +171,26 @@ export function roomMicrophoneControl(
   return call.microphoneEnabled
     ? { label: 'Микрофон', hint: 'Выключить микрофон', icon: 'microphone', pressed: true, unavailable: false }
     : { label: 'Микрофон', hint: 'Включить микрофон', icon: 'microphone-off', pressed: false, unavailable: false }
+}
+
+/**
+ * The one line of the minimized call. Things the participant must act on come first:
+ * the stage and its notices are out of sight.
+ */
+export function roomCallBarStatus(state: {
+  session: CallRoomSessionState
+  call: Pick<RoomCallState, 'media' | 'microphoneInterrupted' | 'screenSharing'>
+  audioBlocked: boolean
+  notice: RoomCallNotice | null
+  maxParticipants: number | null
+}): string {
+  const { session, call } = state
+  if (session.ended !== null) return callRoomEndTitle(session.ended)
+  if (session.connection !== 'open' || session.status !== 'joined') return callRoomStatusText(session)
+  if (call.microphoneInterrupted) return 'Система отключила микрофон — вас не слышно'
+  if (state.audioBlocked) return 'Нажмите, чтобы включить звук'
+  if (state.notice !== null) return state.notice.text
+  if (call.media === 'starting') return 'Включаем микрофон…'
+  const count = `В звонке ${roomParticipantCountText(session, state.maxParticipants)}`
+  return call.screenSharing ? `${count} · вы показываете экран` : count
 }

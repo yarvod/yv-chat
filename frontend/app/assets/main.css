@@ -1069,7 +1069,7 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
   .messenger-shell--list .workspace-main,
   .messenger-shell--list .conversation-placeholder { display: none; }
   /* Between the list title and its "+" button, on the same line. */
-  html:has(.messenger-shell--list) .global-connection { inset-block-start: calc(env(safe-area-inset-top, 0px) + 17px); }
+  html:has(.messenger-shell--list) .global-connection { inset-block-start: calc(env(safe-area-inset-top, 0px) + 17px + var(--room-call-bar-height, 0px)); }
   .messenger-shell--conversation .sidebar { display: none; }
   /* Single-pane list: a remembered selection must not read as a sticky hover. */
   .conversation-row.active { color: var(--text-soft); background: transparent; box-shadow: none; }
@@ -1207,7 +1207,7 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
 .global-connection {
   position: fixed;
   z-index: 75;
-  inset-block-start: max(0.5rem, env(safe-area-inset-top));
+  inset-block-start: calc(max(0.5rem, env(safe-area-inset-top)) + var(--room-call-bar-height, 0px));
   inset-inline-start: 50%;
   display: inline-flex;
   align-items: center;
@@ -1235,7 +1235,7 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
 .global-connection--loading i { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--primary) 22%, transparent); border-top-color: var(--primary); background: none; box-shadow: none; animation: loading-spin .8s linear infinite; }
 .global-connection--offline { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
 .global-connection--offline i { background: var(--danger); box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 12%, transparent); }
-.device-history-sync-banner { position: fixed; z-index: 74; inset-block-start: max(3rem, calc(env(safe-area-inset-top) + 2.5rem)); inset-inline-start: 50%; display: inline-flex; align-items: center; gap: .48rem; max-width: calc(100vw - 2rem); min-height: 34px; padding: 0 .34rem 0 .8rem; transform: translateX(-50%); border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--surface-solid) 94%, transparent); box-shadow: var(--shadow); color: var(--text-soft); font-size: .72rem; font-weight: 720; backdrop-filter: blur(16px); }
+.device-history-sync-banner { position: fixed; z-index: 74; inset-block-start: calc(max(3rem, env(safe-area-inset-top) + 2.5rem) + var(--room-call-bar-height, 0px)); inset-inline-start: 50%; display: inline-flex; align-items: center; gap: .48rem; max-width: calc(100vw - 2rem); min-height: 34px; padding: 0 .34rem 0 .8rem; transform: translateX(-50%); border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--surface-solid) 94%, transparent); box-shadow: var(--shadow); color: var(--text-soft); font-size: .72rem; font-weight: 720; backdrop-filter: blur(16px); }
 .device-history-sync-banner i { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 4px color-mix(in srgb, var(--warning) 12%, transparent); animation: connection-pulse 1.3s ease-in-out infinite; }
 .device-history-sync-banner__details { display: inline-flex; align-items: center; gap: .48rem; min-width: 0; color: inherit; text-decoration: none; }
 .device-history-sync-banner__details span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1336,6 +1336,13 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
 .voice-call-mini__action--sharing { border-color: var(--success); color: #fff; background: var(--success); }
 .voice-call-mini__action--accept { border-color: #2cce72; color: #fff; background: #2cce72; }
 .voice-call-mini__action--reject { border-color: #ef4458; color: #fff; background: #ef4458; }
+/* The minimized room call shares the look of the personal one; a knock adds a second row. */
+.room-call-mini { flex: none; }
+.room-call-mini__knock { display: flex; grid-column: 1 / -1; min-width: 0; align-items: center; gap: .45rem; padding: 0 .35rem .15rem; }
+.room-call-mini__knock p { min-width: 0; flex: 1; margin: 0; overflow: hidden; font-size: .82rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+/* Status pills float at the top of the screen: keep them below the bar. */
+html:has(.room-call-mini) { --room-call-bar-height: 62px; }
+html:has(.room-call-mini__knock) { --room-call-bar-height: 112px; }
 @media (max-width: 430px) {
   .voice-call__routing { padding: .6rem; }
   .voice-call__local-video { top: max(7.2rem, calc(env(safe-area-inset-top) + 6.2rem)); width: 6.5rem; border-radius: 14px; }
@@ -1487,6 +1494,9 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
     radial-gradient(ellipse 60% 45% at 100% 110%, rgb(89 222 196 / 7%), transparent 70%),
     #07090f;
 }
+/* Expanded over the messenger; a ringing personal call (.voice-call) still covers it. */
+.room-call--overlay { z-index: 119; }
+.room-call--overlay:focus { outline: none; }
 .room-call__screen { display: grid; min-width: 0; min-height: 0; height: 100%; }
 .room-call__audio { display: none; }
 
@@ -1576,6 +1586,10 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
   padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
 }
 .room-call__topbar { grid-area: top; display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 12px; padding: 2px 4px 0; }
+.room-call__topbar--minimizable { grid-template-columns: auto minmax(0, 1fr) auto; }
+.room-call__minimize { display: grid; width: 44px; aspect-ratio: 1; place-items: center; padding: 0; border: 1px solid rgb(255 255 255 / 16%); border-radius: 50%; color: #fff; background: rgb(255 255 255 / 8%); }
+.room-call__minimize:hover { background: rgb(255 255 255 / 16%); }
+.room-call__minimize .app-icon { width: 1rem; height: 1rem; }
 .room-call__heading { display: grid; min-width: 0; gap: 2px; }
 .room-call__title { overflow: hidden; margin: 0; font-size: clamp(1rem, 2.2vw, 1.2rem); font-weight: 760; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
 .room-call__status { overflow: hidden; margin: 0; color: rgb(255 255 255 / 72%); font-size: .8rem; text-overflow: ellipsis; white-space: nowrap; }
@@ -1707,8 +1721,10 @@ legend { padding: 0 6px; color: var(--muted); font-size: .8rem; }
   .room-call__topbar { grid-template-columns: auto minmax(0, 1fr) auto; }
   .room-call__heading { display: flex; min-width: 0; align-items: baseline; gap: 10px; }
   .room-call__title { flex: 0 1 auto; max-width: 40vw; font-size: .98rem; }
-  .room-call__security { grid-row: 1; grid-column: 2; text-align: right; }
-  .room-call__count { grid-row: 1; grid-column: 3; min-height: 26px; }
+  .room-call__security { grid-row: 1; grid-column: -3; text-align: right; }
+  .room-call__count { grid-row: 1; grid-column: -2; min-height: 26px; }
+  .room-call__topbar--minimizable { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .room-call__minimize { width: 36px; }
   .room-call-control__label { display: none; }
   .room-call-control__icon { width: 44px; height: 44px; }
   .room-call-control--leave .room-call-control__icon { width: 56px; }

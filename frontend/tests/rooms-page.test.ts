@@ -4,13 +4,19 @@ import { reactive, ref } from 'vue'
 
 import type { CallRoom } from '../app/domain/calls/call-room'
 import RoomsPage from '../app/pages/rooms.vue'
+import { forgetActiveCallRoom, rememberActiveCallRoom } from '../app/presentation/composables/useActiveCallRoom'
+import { roomCallKey } from '../app/presentation/composables/useRoomCall'
 import {
   sectionTargetsAfter,
   useSectionTargets,
   type SectionTargets,
 } from '../app/presentation/composables/useSectionTargets'
+import { roomCallHarness } from './room-call-harness'
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => {
+  vi.unstubAllGlobals()
+  forgetActiveCallRoom()
+})
 
 function room(roomId: string): CallRoom {
   return {
@@ -38,14 +44,16 @@ async function openPage(query: { room?: string } = {}, rooms = [room('a'), room(
   let finishLoading: (rooms: CallRoom[]) => void = () => undefined
   const listed = new Promise<CallRoom[]>(resolve => { finishLoading = resolve })
   vi.stubGlobal('useNuxtApp', () => ({ $frontend: { listCallRooms: { execute: () => listed } } }))
+  const call = roomCallHarness()
   const wrapper = mount(RoomsPage, {
     global: {
+      provide: { [roomCallKey]: call.roomCall },
       stubs: {
         NuxtLink: true,
         CallRoomSettingsPanel: {
-          props: ['room'],
-          emits: ['back', 'deleted', 'updated'],
-          template: '<div class="panel">{{ room.roomId }}</div>',
+          props: ['room', 'inCall'],
+          emits: ['back', 'deleted', 'updated', 'open-call'],
+          template: '<div class="panel" :data-in-call="inCall">{{ room.roomId }}</div>',
         },
       },
     },
@@ -53,6 +61,7 @@ async function openPage(query: { room?: string } = {}, rooms = [room('a'), room(
   return {
     wrapper,
     route,
+    call,
     navigateTo,
     load: async () => { finishLoading(rooms); await flushPromises() },
     panel: () => wrapper.find('.panel'),
@@ -114,6 +123,37 @@ describe('rooms page selection', () => {
     expect(page.route.query).toEqual({})
     expect(page.pane()).toBe('list')
     expect(page.wrapper.get('[role="alert"]').text()).toContain('больше не доступна')
+  })
+})
+
+describe('rooms page next to a running call', () => {
+  it('marks the room, opens the call from it and keeps its title fresh', async () => {
+    const page = await openPage({ room: 'a' })
+    page.call.join({ roomId: 'a', room: room('a') })
+    await page.load()
+    expect(page.panel().attributes('data-in-call')).toBe('true')
+    expect(page.wrapper.findAll('.call-room-row')[0]!.text()).toContain('в звонке')
+    // The bar is the way back; the sidebar link is only for a call lost by a reload.
+    expect(page.wrapper.find('.room-sidebar__return').exists()).toBe(false)
+
+    const panel = page.wrapper.getComponent('.panel')
+    panel.vm.$emit('open-call')
+    expect(page.call.roomCall.expanded.value).toBe(true)
+    panel.vm.$emit('updated', { ...room('a'), title: 'Renamed' })
+    expect(page.call.roomCall.title.value).toBe('Renamed')
+
+    page.call.roomCall.close()
+    await flushPromises()
+    expect(page.panel().attributes('data-in-call')).toBe('false')
+    expect(page.wrapper.text()).not.toContain('в звонке')
+  })
+
+  it('offers to return to a call lost by a reload', async () => {
+    rememberActiveCallRoom('b')
+    const page = await openPage()
+    await page.load()
+    expect(page.wrapper.find('.room-sidebar__return').exists()).toBe(true)
+    expect(page.wrapper.findAll('.call-room-row')[1]!.text()).toContain('в звонке')
   })
 })
 

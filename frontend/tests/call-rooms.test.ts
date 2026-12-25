@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 
 import CallRoomSettingsPanel from '../app/components/calls/rooms/CallRoomSettingsPanel.vue'
 import CallPage from '../app/pages/call.vue'
@@ -25,6 +26,11 @@ import {
   UnknownCallRoomFrameError,
 } from '../app/infrastructure/realtime/call-room-session-parser'
 import { useCallRoomLinks } from '../app/presentation/composables/useCallRoomLinks'
+import {
+  createRoomCallController,
+  roomCallKey,
+  type RoomCallFrontend,
+} from '../app/presentation/composables/useRoomCall'
 
 const ROOM: CallRoom = {
   roomId: 'room-1',
@@ -390,24 +396,27 @@ describe('call room UI', () => {
     }))
     vi.stubGlobal('definePageMeta', vi.fn())
     vi.stubGlobal('useRoute', () => ({ query: {} }))
+    vi.stubGlobal('useState', (_key: string, factory: () => unknown) => ref(factory()))
     vi.stubGlobal('useNuxtApp', () => ({
       $frontend: {
-        createCallRoomSession: () => service,
-        createScreenWakeLock: () => ({ hold: vi.fn() }),
-        createRoomCall: () => ({
-          state: { media: 'idle', localPreview: null, mediaError: null, microphoneEnabled: false, microphoneAvailable: false, microphoneInterrupted: false, cameraEnabled: false, screenSharing: false, remotes: [] },
-          screenShareSupported: false,
-          subscribe: () => () => undefined,
-          primeMedia: vi.fn(async () => undefined),
-          start: vi.fn(),
-          stop: vi.fn(),
-        }),
         consumeCallRoomLinkFragment: { execute: vi.fn(() => 'link-secret-value') },
         getCallRoomGuestAccess: { execute: vi.fn(async () => null) },
+        loadCurrentAccount: { execute: vi.fn(async () => { throw new Error('unauthorized') }) },
         joinCallRoom: { execute: join },
       },
     }))
-    const wrapper = mount(CallPage)
+    const roomCall = createRoomCallController({
+      createCallRoomSession: () => service,
+      createScreenWakeLock: () => ({ hold: vi.fn() }),
+      createRoomCall: () => ({
+        screenShareSupported: false,
+        subscribe: () => () => undefined,
+        primeMedia: vi.fn(async () => undefined),
+        start: vi.fn(),
+        stop: vi.fn(),
+      }),
+    } as unknown as RoomCallFrontend)
+    const wrapper = mount(CallPage, { global: { provide: { [roomCallKey]: roomCall } } })
     await flushPromises()
 
     await wrapper.get('input[name="guest-name"]').setValue('Bob')

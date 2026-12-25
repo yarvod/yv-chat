@@ -693,6 +693,8 @@ function mountStage(call: RoomCallState, session = stageSession()) {
       session,
       title: 'Daily',
       isHost: true,
+      canMinimize: false,
+      audioBlocked: false,
       screenShareSupported: true,
       inviteLink: null,
       room: null,
@@ -709,14 +711,11 @@ function button(wrapper: ReturnType<typeof mountStage>, label: string) {
 }
 
 describe('room call stage', () => {
-  it('plays remote audio on its own element and keeps every video muted', async () => {
-    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  it('keeps every video muted: the sound plays outside of the stage', async () => {
     const wrapper = mountStage(callState())
     await flushPromises()
 
-    const audio = wrapper.get<HTMLAudioElement>('audio.room-call__audio').element
-    expect(audio.srcObject).toBe(remoteAudio)
-    expect(play.mock.contexts).toContain(audio)
+    expect(wrapper.find('audio').exists()).toBe(false)
     const videos = wrapper.findAll<HTMLVideoElement>('video')
     expect(videos).toHaveLength(2)
     expect(videos.every(video => video.element.muted)).toBe(true)
@@ -725,23 +724,28 @@ describe('room call stage', () => {
     expect(wrapper.text()).toContain('соединяем')
     expect(wrapper.get('.room-call__gallery').attributes('data-layout')).toBe('duo')
     wrapper.unmount()
-    expect(audio.srcObject).toBeNull()
-    play.mockRestore()
   })
 
-  it('offers "Включить звук" when autoplay blocks remote audio and retries on click', async () => {
-    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new Error('NotAllowedError'))
+  it('offers "Включить звук" while the browser blocks remote audio', async () => {
     const wrapper = mountStage(callState())
-    await flushPromises()
-    const unblock = wrapper.findAll('button').find(item => item.text() === 'Включить звук')
-    expect(unblock).toBeDefined()
+    const unblock = () => wrapper.findAll('button').find(item => item.text() === 'Включить звук')
+    expect(unblock()).toBeUndefined()
 
-    play.mockResolvedValue(undefined)
-    await unblock?.trigger('click')
-    await flushPromises()
-    expect(wrapper.findAll('button').some(item => item.text() === 'Включить звук')).toBe(false)
+    await wrapper.setProps({ audioBlocked: true })
+    await unblock()?.trigger('click')
+    expect(wrapper.emitted('resume-audio')).toHaveLength(1)
     wrapper.unmount()
-    play.mockRestore()
+  })
+
+  it('can be minimized only where there is a messenger to return to', async () => {
+    const wrapper = mountStage(callState())
+    expect(wrapper.find('button[aria-label="Свернуть звонок"]').exists()).toBe(false)
+
+    await wrapper.setProps({ canMinimize: true })
+    await button(wrapper, 'Свернуть звонок').trigger('click')
+    expect(wrapper.emitted('minimize')).toHaveLength(1)
+    expect(wrapper.emitted('leave')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('exposes labelled controls and the mic retry state', async () => {

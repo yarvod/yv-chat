@@ -2,6 +2,7 @@
 import { computed, provide, ref, watch } from 'vue'
 
 import DeviceReenrollmentForm from '../components/auth/DeviceReenrollmentForm.vue'
+import RoomCallDock from '../components/calls/rooms/RoomCallDock.vue'
 import ConversationAudioPlayer from '../components/chat/ConversationAudioPlayer.vue'
 import AppIcon from '../components/ui/AppIcon.vue'
 import BrandMark from '../components/ui/BrandMark.vue'
@@ -153,6 +154,7 @@ async function enrollReplacementDevice(password: string): Promise<void> {
       </nav>
     </aside>
     <section class="product-content">
+      <RoomCallDock />
       <ConversationAudioPlayer
         v-if="audioSource"
         :key="audioSource.conversationId"

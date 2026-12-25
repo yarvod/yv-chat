@@ -16,6 +16,9 @@ import {
   conversationAudioPlayerKey,
   createConversationAudioPlayerController,
 } from '../app/presentation/composables/useConversationAudioPlayer'
+import { roomCallKey } from '../app/presentation/composables/useRoomCall'
+import type { VoiceCallState } from '../app/domain/calls/voice-call'
+import { roomCallHarness } from './room-call-harness'
 
 const messengerHarness = vi.hoisted(() => ({ current: null as unknown }))
 
@@ -104,6 +107,9 @@ const MessagePanelStub = defineComponent({
   props: {
     conversation: { type: Object as PropType<Conversation | null>, default: null },
     sharedContent: { type: Object as PropType<IncomingShare | null>, default: null },
+    startCall: { type: Function as PropType<(conversationId: string) => Promise<void>>, default: undefined },
+    videoNoteRecorder: { type: Object, default: undefined },
+    readEnabled: { type: Boolean, default: false },
   },
   emits: ['sharedContentTaken'],
   setup(props) {
@@ -129,9 +135,23 @@ function mountWorkspace(initialQuery: RouteQuery = {}) {
   const navigateTo = vi.fn(async (to: NavigationTarget, _options?: { replace?: boolean }) => {
     route.query = typeof to === 'string' ? {} : { ...to.query }
   })
+  let pushCall: (state: Partial<VoiceCallState>) => void = () => undefined
+  const calls = {
+    subscribe: vi.fn((listener: (state: Partial<VoiceCallState>) => void) => {
+      pushCall = listener
+      return vi.fn()
+    }),
+    start: vi.fn(async () => undefined),
+    accept: vi.fn(async () => undefined),
+    ...Object.fromEntries([
+      'dispose', 'apply', 'hangup', 'reject', 'toggleMute', 'toggleCamera', 'switchCamera', 'toggleScreenShare', 'attachVideoElements',
+      'setScreenShareQuality', 'selectAudioOutput', 'requestAudioOutput', 'resumeAudio', 'reset',
+    ].map(name => [name, vi.fn()])),
+  }
+  const roomCall = roomCallHarness()
   const $frontend = {
     createRealtimeSync: () => ({ start: vi.fn(), stop: vi.fn(), catchUpNow: vi.fn().mockResolvedValue(undefined) }),
-    createVoiceCalls: () => ({ subscribe: subscription(), dispose: vi.fn(), apply: vi.fn(), hangup: vi.fn() }),
+    createVoiceCalls: () => calls,
     createScreenWakeLock: () => ({ hold: vi.fn() }),
     receiveIncomingShare: { execute: receiveShare },
     createTypingIndicators: () => ({ subscribe: subscription(), setLocal: vi.fn(), apply: vi.fn(), clear: vi.fn(), clearRemote: vi.fn() }),
@@ -147,7 +167,10 @@ function mountWorkspace(initialQuery: RouteQuery = {}) {
   const wrapper = mount(ChatWorkspace, {
     props: { user },
     global: {
-      provide: { [conversationAudioPlayerKey]: createConversationAudioPlayerController() },
+      provide: {
+        [conversationAudioPlayerKey]: createConversationAudioPlayerController(),
+        [roomCallKey]: roomCall.roomCall,
+      },
       stubs: {
         MessagePanel: MessagePanelStub,
         ConversationDetailsPanel: true,
@@ -156,7 +179,7 @@ function mountWorkspace(initialQuery: RouteQuery = {}) {
       },
     },
   })
-  return { wrapper, route, navigateTo, ...harness }
+  return { wrapper, route, navigateTo, calls, roomCall, pushCall: (state: Partial<VoiceCallState>) => pushCall(state), ...harness }
 }
 
 function conversationRow(wrapper: VueWrapper, name: string) {
@@ -378,5 +401,58 @@ describe('incoming share', () => {
 
     await wrapper.get('.incoming-share button').trigger('click')
     expect(wrapper.find('.incoming-share').exists()).toBe(false)
+  })
+})
+
+describe('personal calls during a room call', () => {
+  async function openChat() {
+    const workspace = mountWorkspace({ conversation: 'conversation-a' })
+    mounted = workspace.wrapper
+    workspace.finishLoad()
+    await flushPromises()
+    return { ...workspace, panel: () => workspace.wrapper.getComponent(MessagePanelStub) }
+  }
+
+  it('does not start a second call and says why', async () => {
+    const { panel, calls, roomCall, wrapper } = await openChat()
+    roomCall.join()
+    await panel().props('startCall')?.('conversation-a')
+    await flushPromises()
+    expect(calls.start).not.toHaveBeenCalled()
+    expect(wrapper.get('.workspace-message').text()).toContain('Вы уже в созвоне')
+
+    roomCall.roomCall.close()
+    await panel().props('startCall')?.('conversation-a')
+    expect(calls.start).toHaveBeenCalledWith('conversation-a', 'conversation-a-peer')
+  })
+
+  it('leaves the room only when a personal call is answered, and warns about it', async () => {
+    const { wrapper, calls, roomCall, pushCall } = await openChat()
+    roomCall.join()
+    pushCall({ phase: 'incoming', callId: 'call-1', conversationId: 'conversation-a', notice: null })
+    await flushPromises()
+    const overlay = wrapper.getComponent({ name: 'VoiceCallOverlay' })
+    expect((overlay.props('state') as VoiceCallState).notice).toContain('Ответ завершит текущий созвон')
+    expect(roomCall.roomCall.live.value).toBe(true)
+
+    calls.accept.mockImplementationOnce(async () => {
+      // The microphone is already free for the personal call.
+      expect(roomCall.roomCall.live.value).toBe(false)
+    })
+    await (overlay.props('accept') as () => Promise<void>)()
+    expect(calls.accept).toHaveBeenCalledOnce()
+    expect(roomCall.sessionService.leave).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the microphone for the call and does not read messages hidden under it', async () => {
+    const { panel, roomCall } = await openChat()
+    expect(panel().props('videoNoteRecorder')).toBeDefined()
+    roomCall.join()
+    await flushPromises()
+    expect(panel().props('videoNoteRecorder')).toBeUndefined()
+    expect(panel().props('readEnabled')).toBe(true)
+    roomCall.roomCall.expand()
+    await flushPromises()
+    expect(panel().props('readEnabled')).toBe(false)
   })
 })

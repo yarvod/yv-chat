@@ -35,7 +35,7 @@ export interface CallRoomSessionState {
 type SignalFrame = Extract<CallRoomSessionFrame, { type: 'signal' }>
 type IncomingFrame = Exclude<CallRoomSessionFrame, { type: 'ping' }>
 
-const INITIAL_STATE: CallRoomSessionState = {
+export const INITIAL_CALL_ROOM_SESSION_STATE: CallRoomSessionState = {
   connection: 'idle',
   you: null,
   status: null,
@@ -59,7 +59,7 @@ export class CallRoomSessionService {
   private readonly restoredListeners = new Set<(participantId: string | null) => void>()
   private readonly listeners = new Set<(state: CallRoomSessionState) => void>()
   private readonly signalListeners = new Set<(signal: SignalFrame) => void>()
-  private current: CallRoomSessionState = INITIAL_STATE
+  private current: CallRoomSessionState = INITIAL_CALL_ROOM_SESSION_STATE
 
   constructor(
     private readonly gateway: CallRoomSessionGateway,
@@ -96,7 +96,7 @@ export class CallRoomSessionService {
     this.stop()
     this.roomId = roomId
     this.attempt = 0
-    this.update({ ...INITIAL_STATE, connection: 'connecting' })
+    this.update({ ...INITIAL_CALL_ROOM_SESSION_STATE, connection: 'connecting' })
     this.unsubscribeNetwork = this.network?.subscribe(online => {
       if (online) this.reviveConnection(0)
     }) ?? null

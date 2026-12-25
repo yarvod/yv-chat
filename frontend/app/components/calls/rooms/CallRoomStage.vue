@@ -6,7 +6,6 @@ import RoomVideoTile from './RoomVideoTile.vue'
 import RoomCallControls from './stage/RoomCallControls.vue'
 import RoomCallKnocks from './stage/RoomCallKnocks.vue'
 import RoomCallPanel from './stage/RoomCallPanel.vue'
-import RoomRemoteAudio from './stage/RoomRemoteAudio.vue'
 import type { CallRoomSessionState } from '../../../application/calls/rooms/call-room-session-service'
 import type { RoomCallState, RoomMediaError } from '../../../application/calls/rooms/room-call-service'
 import type { CallRoom, CallWaitingGuest } from '../../../domain/calls/call-room'
@@ -28,6 +27,10 @@ const props = defineProps<{
   session: CallRoomSessionState
   title: string
   isHost: boolean
+  /** There is a messenger to go on using next to the call. */
+  canMinimize: boolean
+  /** The browser refused to play a remote voice until the participant taps. */
+  audioBlocked: boolean
   screenShareSupported: boolean
   /** Invite link known to this tab (host only); the server never returns it again. */
   inviteLink: string | null
@@ -38,6 +41,8 @@ const props = defineProps<{
   notice: RoomCallNotice | null
 }>()
 const emit = defineEmits<{
+  minimize: []
+  'resume-audio': []
   'toggle-microphone': []
   'toggle-camera': []
   'toggle-screen': []
@@ -53,8 +58,6 @@ const emit = defineEmits<{
 
 const root = ref<HTMLElement | null>(null)
 const panelOpen = ref(false)
-const playRequest = ref(0)
-const blockedAudio = ref<string[]>([])
 const dismissedError = ref<RoomMediaError | null>(null)
 
 const you = computed(() => props.session.you)
@@ -72,20 +75,12 @@ const errorText = computed(() => {
   return error === null || error === dismissedError.value ? null : roomMediaErrorText(error)
 })
 const microphoneInterrupted = computed(() => props.call.microphoneInterrupted)
-const audioBlocked = computed(() => blockedAudio.value.some(
-  id => props.call.remotes.some(remote => remote.participantId === id),
-))
 
 watch(() => props.call.mediaError, () => { dismissedError.value = null })
 
-function markAudio(participantId: string, blocked: boolean): void {
-  const others = blockedAudio.value.filter(id => id !== participantId)
-  blockedAudio.value = blocked ? [...others, participantId] : others
-}
-
 /** Any tap on the stage is a user gesture: retry blocked playback then. */
 function resumeAudio(): void {
-  if (audioBlocked.value) playRequest.value += 1
+  if (props.audioBlocked) emit('resume-audio')
 }
 
 function peopleButton(): HTMLElement | null {
@@ -110,19 +105,8 @@ function keydown(event: KeyboardEvent): void {
   }
 }
 
-/** Mobile browsers pause media elements in the background and do not always resume them. */
-function pageVisibilityChanged(): void {
-  if (document.visibilityState === 'visible') playRequest.value += 1
-}
-
-onMounted(() => {
-  document.addEventListener('keydown', keydown)
-  document.addEventListener('visibilitychange', pageVisibilityChanged)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', keydown)
-  document.removeEventListener('visibilitychange', pageVisibilityChanged)
-})
+onMounted(() => document.addEventListener('keydown', keydown))
+onBeforeUnmount(() => document.removeEventListener('keydown', keydown))
 </script>
 
 <template>
@@ -133,7 +117,10 @@ onBeforeUnmount(() => {
     aria-label="Звонок"
     @pointerdown="resumeAudio"
   >
-    <header class="room-call__topbar">
+    <header class="room-call__topbar" :class="{ 'room-call__topbar--minimizable': canMinimize }">
+      <button v-if="canMinimize" class="room-call__minimize" type="button" aria-label="Свернуть звонок" title="Свернуть звонок" @click="emit('minimize')">
+        <AppIcon name="collapse" />
+      </button>
       <div class="room-call__heading">
         <h1 class="room-call__title">{{ title }}</h1>
         <p class="room-call__status" role="status" aria-live="polite">{{ statusText }}</p>
@@ -200,7 +187,7 @@ onBeforeUnmount(() => {
           <span>{{ notice.text }}</span>
           <button type="button" aria-label="Скрыть сообщение" @click="emit('dismiss-notice')"><AppIcon name="close" /></button>
         </p>
-        <button v-if="audioBlocked" class="room-call-notice room-call-notice--action" type="button" @click="playRequest += 1">
+        <button v-if="audioBlocked" class="room-call-notice room-call-notice--action" type="button" @click="emit('resume-audio')">
           <AppIcon name="speaker" /> Включить звук
         </button>
       </div>
@@ -235,15 +222,6 @@ onBeforeUnmount(() => {
       @end-call="emit('end-call')"
       @room-updated="emit('room-updated', $event)"
       @retry-room="emit('retry-room')"
-    />
-
-    <RoomRemoteAudio
-      v-for="remote in call.remotes"
-      :key="remote.participantId"
-      :stream="remote.audio"
-      :play-request="playRequest"
-      @blocked="markAudio(remote.participantId, true)"
-      @playing="markAudio(remote.participantId, false)"
     />
   </section>
 </template>

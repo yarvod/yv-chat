@@ -61,6 +61,18 @@ export interface RoomCallState {
   remotes: RoomRemoteView[]
 }
 
+export const IDLE_ROOM_CALL_STATE: RoomCallState = {
+  media: 'idle',
+  localPreview: null,
+  mediaError: null,
+  microphoneEnabled: false,
+  microphoneAvailable: false,
+  microphoneInterrupted: false,
+  cameraEnabled: false,
+  screenSharing: false,
+  remotes: [],
+}
+
 /** What the participant chose on the pre-join screen. */
 export interface RoomJoinPreferences {
   microphone: boolean
@@ -124,17 +136,7 @@ export class RoomCallService {
    */
   private priming: Promise<unknown> = Promise.resolve()
   private queue: Promise<void> = Promise.resolve()
-  private current: RoomCallState = {
-    media: 'idle',
-    localPreview: null,
-    mediaError: null,
-    microphoneEnabled: false,
-    microphoneAvailable: false,
-    microphoneInterrupted: false,
-    cameraEnabled: false,
-    screenSharing: false,
-    remotes: [],
-  }
+  private current: RoomCallState = IDLE_ROOM_CALL_STATE
 
   constructor(
     private readonly session: RoomCallSession,

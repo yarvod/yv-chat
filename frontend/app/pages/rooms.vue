@@ -6,10 +6,13 @@ import CallRoomSidebar from '../components/calls/rooms/manage/CallRoomSidebar.vu
 import AppIcon from '../components/ui/AppIcon.vue'
 import type { CallRoom } from '../domain/calls/call-room'
 import { activeCallRoom } from '../presentation/composables/useActiveCallRoom'
+import { useRoomCall } from '../presentation/composables/useRoomCall'
 
 definePageMeta({ layout: 'app', middleware: 'auth' })
 const { $frontend } = useNuxtApp()
 const route = useRoute()
+const roomCall = useRoomCall()
+const { liveRoomId } = roomCall
 const rooms = ref<CallRoom[]>([])
 // Same shape as the messenger: the open room lives in the route (`?room=`), so leaving
 // the section, reloading and the system back gesture keep it. On narrow screens the list
@@ -19,7 +22,8 @@ const selectedId = ref<string | null>(requestedId.value)
 const loading = ref(true)
 const message = ref<string | null>(null)
 const selected = computed(() => rooms.value.find(room => room.roomId === selectedId.value) ?? null)
-const activeRoomId = ref<string | null>(null)
+/** Joined in this tab before a reload, so it can only be entered again. */
+const returnRoomId = ref<string | null>(null)
 const mobilePane = computed<'list' | 'conversation'>(() => (
   requestedId.value !== null && (loading.value || selected.value !== null) ? 'conversation' : 'list'
 ))
@@ -74,6 +78,7 @@ async function created(room: CallRoom): Promise<void> {
 
 function updated(room: CallRoom): void {
   rooms.value = rooms.value.map(item => (item.roomId === room.roomId ? room : item))
+  roomCall.roomUpdated(room)
 }
 
 async function deleted(roomId: string): Promise<void> {
@@ -87,10 +92,11 @@ watch(requestedId, () => {
   if (!loading.value) void openRequestedRoom()
 })
 
-onMounted(() => {
-  activeRoomId.value = activeCallRoom()
-  void load()
-})
+watch(liveRoomId, live => {
+  returnRoomId.value = live === null ? activeCallRoom() : null
+}, { immediate: true })
+
+onMounted(load)
 </script>
 
 <template>
@@ -98,7 +104,8 @@ onMounted(() => {
     <CallRoomSidebar
       :rooms="rooms"
       :selected-id="selectedId"
-      :active-room-id="activeRoomId"
+      :active-room-id="liveRoomId ?? returnRoomId"
+      :return-room-id="returnRoomId"
       :loading="loading"
       :error="message"
       @select="select"
@@ -109,9 +116,11 @@ onMounted(() => {
         v-if="selected"
         :key="selected.roomId"
         :room="selected"
+        :in-call="selected.roomId === liveRoomId"
         @updated="updated"
         @deleted="deleted"
         @back="showList"
+        @open-call="roomCall.expand"
       />
       <div v-else-if="loading" class="conversation-placeholder" aria-live="polite">
         <span class="loading-orbit" aria-hidden="true" />

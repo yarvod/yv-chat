@@ -13,8 +13,17 @@ import {
 } from '../../../presentation/calls/call-room-view'
 import { useCallRoomLinks } from '../../../presentation/composables/useCallRoomLinks'
 
-const props = defineProps<{ room: CallRoom }>()
-const emit = defineEmits<{ updated: [room: CallRoom], deleted: [roomId: string], back: [] }>()
+const props = defineProps<{
+  room: CallRoom
+  /** This room's call goes on in this tab, minimized. */
+  inCall?: boolean
+}>()
+const emit = defineEmits<{
+  'updated': [room: CallRoom]
+  'deleted': [roomId: string]
+  'back': []
+  'open-call': []
+}>()
 
 type NoticeArea = 'guests' | 'danger'
 interface RoomNotice { area: NoticeArea, text: string, error: boolean }
@@ -124,8 +133,16 @@ onBeforeUnmount(() => {
         </span>
       </span>
       <span v-if="waitingCount > 0" class="unread-badge" :aria-label="`Ждут одобрения: ${waitingCount}`">{{ waitingCount }}</span>
+      <button
+        v-if="inCall"
+        class="button button--primary button--compact room-panel__enter"
+        type="button"
+        @click="emit('open-call')"
+      >
+        <AppIcon name="expand" /><span>Открыть<span class="room-panel__enter-extra"> звонок</span></span>
+      </button>
       <NuxtLink
-        v-if="room.status === 'active'"
+        v-else-if="room.status === 'active'"
         class="button button--primary button--compact room-panel__enter"
         :to="`/call?room=${room.roomId}`"
       >

@@ -12,6 +12,8 @@ const props = defineProps<{
   rooms: CallRoom[]
   selectedId: string | null
   activeRoomId: string | null
+  /** The call this tab lost by a reload; a running one has its own bar. */
+  returnRoomId: string | null
   loading: boolean
   error: string | null
 }>()
@@ -27,7 +29,7 @@ const summary = computed(() => {
   if (props.rooms.length === 0) return 'Звонки по ссылке'
   return `${props.rooms.length} ${ROOM_WORDS[plural.select(props.rooms.length)] ?? 'комнат'}`
 })
-const activeRoom = computed(() => props.rooms.find(room => room.roomId === props.activeRoomId) ?? null)
+const returnRoom = computed(() => props.rooms.find(room => room.roomId === props.returnRoomId) ?? null)
 
 function roomDetails(room: CallRoom): string {
   const seats = `до ${room.maxParticipants} участников`
@@ -64,11 +66,11 @@ function created(room: CallRoom): void {
       <CallRoomCreateForm @created="created" @cancel="createOpen = false" />
     </div>
 
-    <NuxtLink v-if="activeRoom" class="room-sidebar__return" :to="`/call?room=${activeRoom.roomId}`">
+    <NuxtLink v-if="returnRoom" class="room-sidebar__return" :to="`/call?room=${returnRoom.roomId}`">
       <span class="room-sidebar__return-icon" aria-hidden="true"><AppIcon name="phone" /></span>
       <span class="room-sidebar__return-copy">
         <strong>Вернуться в звонок</strong>
-        <small>«{{ callRoomTitle(activeRoom) }}»</small>
+        <small>«{{ callRoomTitle(returnRoom) }}»</small>
       </span>
       <AppIcon name="back" class="room-sidebar__return-arrow" />
     </NuxtLink>
